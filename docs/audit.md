@@ -19,7 +19,9 @@ Google integration.
 | Playback | H.264 MP4 alone did not establish browser compatibility. Inspect pixel format/audio too; generate compatible copies when needed and bump the pipeline version. |
 | Photo viewer | HEIC/TIFF originals can be downloadable but unrenderable in a browser. Display the whole-image preview for those formats and preserve original downloads. |
 | Model startup | An existing manifest could silently disagree with the requested backend. Fail with an explicit installation/re-enrollment instruction. |
+| Model portability | IDs hashed raw JSON bytes, so Windows CRLF and Linux LF assigned different IDs to identical weights and could break laptop-queued indexing. Derive IDs canonically from backend and weight digests; add a portability regression. A one-time re-enrollment/rebuild is required for old IDs. |
 | Deployment | Add worker/reconciler/frontend health checks, configurable loopback ports, and libpq password fields so special password characters do not break runtime/migration URIs. API/worker receive only the restricted password. |
+| Health under load | Container checks exposed slow third-party imports exceeding the probe timeout. Keep freshness probes in the standard library and allow cold-start grace without delaying a successful health check. |
 | Native development | Use solo Celery pools and supported termination on Windows; production Linux retains prefork pools. |
 | Verification | Refuse occupied browser-test ports, allow a dedicated port and freeze the rate-test window to avoid wall-clock-boundary flakes. |
 | Dependencies | Replace Pillow 12.3.0 and cryptography 47.0.0 with Pillow 13.0.0 and cryptography 51.0.1 in the reproducible lockfile after advisory scanning. See the remaining upstream advisory below. |

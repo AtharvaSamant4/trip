@@ -47,7 +47,15 @@ def manifest(path: Path, verify: bool = False) -> tuple[dict, str]:
                 raise ValueError()
             if verify and hashlib.sha256(model.read_bytes()).hexdigest() != data[key]["sha256"]:
                 raise ValueError()
-        return data, hashlib.sha256(content).hexdigest()[:24]
+        # The same installed weights must have the same identity on Windows,
+        # Linux and an administrator's laptop, regardless of JSON formatting.
+        identity = {
+            "backend": data["backend"],
+            "detector": data["detector"]["sha256"],
+            "recognizer": data["recognizer"]["sha256"],
+        }
+        canonical = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        return data, hashlib.sha256(canonical).hexdigest()[:24]
     except (OSError, ValueError, KeyError, TypeError):
         raise ProductError(
             "model_setup", "Install and verify the licensed recognition models first."

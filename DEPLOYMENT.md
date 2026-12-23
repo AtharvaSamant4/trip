@@ -51,6 +51,23 @@ freshness and successful reconciler cycles as well as API/database/Redis health.
 These checks do not prove provider credentials, enrollment accuracy or a full visitor
 journey. Use the integration and acceptance checks below for those boundaries.
 
+If containers cannot reach the public model host but the laptop can, prefill the
+shared cache explicitly after license review (no weights go into the image):
+
+```sh
+uv run --project apps/api python -m app.cli models --backend sface --directory ./models --accept-license
+docker compose build api web
+docker compose create api
+docker compose cp models/. api:/models/
+docker compose up -d --wait --wait-timeout 1200
+```
+
+On an existing stack, stop only its API before copying and restart afterward.
+Preserve the license files and complete manifest. Startup verifies model digests
+and the selected backend; copying a cache does not bypass license acceptance,
+calibration or participant consent. For ArcFace use only your separately licensed
+compatible model and matching manifest.
+
 ```sh
 docker compose logs -f api worker beat
 docker compose exec -T api python -m app.cli init --title "Our trip" --folder-id YOUR_DRIVE_FOLDER_ID
@@ -110,8 +127,10 @@ docker compose exec -T api python -m app.cli clear-sessions
 Rebuild changes the whole index epoch and invalidates old searches. A recognizer/model change also requires fresh enrollment references; vectors from different models are never compared. Failed search/enrollment jobs require resubmission because raw uploads are removed. Superseded/expired-session jobs are not reusable.
 
 This audit revision changes the processing pipeline version to `trip-pipeline-2`
-for stricter browser playback checks. After upgrading, restart all application
-services and run `index --rebuild`; references from the same model remain usable.
+for stricter browser playback checks and makes model IDs independent of JSON line
+endings and formatting. Existing byte-hashed model IDs need a one-time fresh
+enrollment and `index --rebuild` after upgrading. Thereafter identical weights and
+backend have the same ID on Windows/Linux, including a laptop administrator CLI.
 Changing only the configured backend cannot silently reuse a different installed
 manifest: explicitly install the selected licensed model, re-enroll and rebuild.
 

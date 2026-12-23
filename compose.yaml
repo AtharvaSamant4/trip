@@ -93,11 +93,11 @@ services:
     ports: ["127.0.0.1:${API_PORT:-8002}:8002"]
     command: ["python", "-m", "app.runtime", "api"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health/ready')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/ready', timeout=10)"]
       interval: 15s
-      timeout: 5s
+      timeout: 15s
       retries: 30
-      start_period: 120s
+      start_period: 300s
   worker:
     <<: *backend
     command: ["python", "-m", "app.runtime", "worker"]
@@ -109,7 +109,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 120s
+      start_period: 300s
     depends_on:
       api:
         condition: service_healthy
@@ -123,7 +123,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 300s
   web:
     build:
       context: ./apps/web
