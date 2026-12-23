@@ -19,6 +19,7 @@ def main():
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stopped.set())
     next_sync = 0.0
+    next_index = 0.0
     while not stopped.is_set():
         try:
             cleanup_sessions.run()
@@ -28,6 +29,11 @@ def main():
 
             cleanup_local_work()
             interval = get_settings().drive_sync_interval_seconds
+            if time.monotonic() >= next_index:
+                from app.bootstrap import reconcile_index
+
+                reconcile_index()
+                next_index = time.monotonic() + 60
             if interval and time.monotonic() >= next_sync:
                 schedule_sync.run()
                 next_sync = time.monotonic() + interval

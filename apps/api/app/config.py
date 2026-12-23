@@ -14,6 +14,12 @@ class Settings(BaseSettings):
     trip_access_code: str | None = None  # Test-mode compatibility only.
     trip_access_code_hash: str = ""
     demo_mode: bool = False
+    open_access: bool = True
+    recognition_mode: Literal["direct", "enrolled"] = "direct"
+    drive_access_mode: Literal["private", "public_link"] = "private"
+    source_folder_id: str = Field(default="", pattern=r"^(?:[a-zA-Z0-9_-]{3,200})?$")
+    trip_title: str = "Trip Memories"
+    trip_biometric_consent_confirmed: bool = False
     database_url: str
     redis_url: str
     allowed_origins: str = "http://localhost:3000"
@@ -44,6 +50,7 @@ class Settings(BaseSettings):
     staging_ttl_minutes: int = Field(default=30, ge=5)
     export_ttl_minutes: int = Field(default=60, ge=5)
     max_active_searches: int = Field(default=3, ge=1, le=10)
+    media_worker_concurrency: int = Field(default=1, ge=1, le=8)
     clip_padding_seconds: float = Field(default=3, ge=0, le=30)
     max_clip_seconds: int = Field(default=120, ge=1, le=600)
     privacy_contact: str = "Contact the trip administrator to withdraw consent."
@@ -61,7 +68,11 @@ class Settings(BaseSettings):
     def production_settings(self):
         if self.demo_mode and self.app_env != "test":
             raise ValueError("Synthetic fixtures are allowed only in test mode")
-        if not self.demo_mode and not self.trip_access_code_hash.startswith("$argon2id$"):
+        if (
+            not self.demo_mode
+            and not self.open_access
+            and not self.trip_access_code_hash.startswith("$argon2id$")
+        ):
             raise ValueError("Set TRIP_ACCESS_CODE_HASH using the private CLI hash-code command")
         if not self.demo_mode and not self.artifact_encryption_key:
             raise ValueError(
@@ -81,10 +92,6 @@ class Settings(BaseSettings):
                 raise ValueError("Production accepts only a hashed access code and real processing")
             if not self.database_url.startswith("postgresql+psycopg://"):
                 raise ValueError("Production requires PostgreSQL")
-            if self.artifact_backend != "supabase":
-                raise ValueError(
-                    "Render deployments require shared private Supabase artifact storage"
-                )
         if self.artifact_backend == "supabase" and not (
             self.supabase_url.startswith("https://") and self.supabase_service_key
         ):

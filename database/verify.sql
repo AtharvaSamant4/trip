@@ -1,8 +1,8 @@
 -- Safe on a populated trip: inspect schema/permissions without modifying participant data.
 BEGIN;
 DO $$ DECLARE t text; BEGIN
-    IF (SELECT count(*) FROM schema_migrations WHERE version IN ('001_initial','002_product','003_server_role')) <> 3 THEN
-        RAISE EXCEPTION 'Apply all three migrations first';
+    IF (SELECT count(*) FROM schema_migrations WHERE version IN ('001_initial','002_product','003_server_role','004_enrollment_collection','005_direct_search')) <> 5 THEN
+        RAISE EXCEPTION 'Apply all five migrations first';
     END IF;
     IF NOT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector') THEN
         RAISE EXCEPTION 'pgvector unavailable';

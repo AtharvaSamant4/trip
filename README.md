@@ -1,5 +1,13 @@
 # Trip Memories
 
+**Default visitor flow: open → consent → one selfie → matching photos/videos → individual originals or ZIP. No login, code, enrollment, or administrator review.**
+
+Start with **[the current automatic selfie-search guide](docs/direct-flow.md)**. It covers public-link or private Drive sources, nested folders, automatic indexing, phone access, downloads, consent/deletion and deployment. Initial album preparation takes time; only prepared media can be searched quickly, and partial results are labeled.
+
+The existing Next.js/FastAPI/PostgreSQL/Redis/Celery architecture is preserved. Direct mode indexes unnamed features from the consented album and uses each visitor's transient selfie as the query. The sections below describe the **legacy enrolled mode** (`RECOGNITION_MODE=enrolled`, `OPEN_ACCESS=false`); their code/enrollment/calibration steps are not required for default SFace direct search.
+
+## Legacy enrolled-mode reference
+
 A private photo and video album for **one trip and eight consenting friends**. Enter the shared code, submit a selfie, find matching original photographs and video appearances, then download originals, selected ZIPs, or supplementary clips. No visitor accounts, subscriptions, public admin panel, or R2.
 
 This repository contains the real application. Production uses local CPU face inference, Google Drive, PostgreSQL/pgvector, Redis/Celery, and private artifact storage. Synthetic result routes are available **only in explicit test mode** to preserve the original milestone regression tests; production configuration rejects them.

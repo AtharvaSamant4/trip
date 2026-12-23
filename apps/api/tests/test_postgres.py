@@ -54,7 +54,7 @@ def test_actual_nonowner_role_rls_grants_and_ddl_denial(connection):
             ).scalar()
             >= 15
         )
-        assert db.execute(text("SELECT count(*) FROM schema_migrations")).scalar() == 3
+        assert db.execute(text("SELECT count(*) FROM schema_migrations")).scalar() == 5
     with engine.begin() as db:
         with pytest.raises(DBAPIError):
             db.execute(text("ALTER TABLE participants ADD COLUMN unauthorized integer"))

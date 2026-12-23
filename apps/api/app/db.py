@@ -67,6 +67,9 @@ class Trip(Base):
     frame_interval_seconds: Mapped[float] = mapped_column(Float, default=0.5)
     consent_epoch: Mapped[int] = mapped_column(Integer, default=0)
     sync_generation: Mapped[str | None] = mapped_column(String)
+    album_consented_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    album_revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    album_consent_version: Mapped[str | None] = mapped_column(String)
 
 
 class Participant(Base):
@@ -140,7 +143,7 @@ class FaceDetection(Base):
     media_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("media.id", ondelete="CASCADE"), index=True
     )
-    participant_id: Mapped[uuid.UUID] = mapped_column(
+    participant_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("participants.id", ondelete="CASCADE"), index=True
     )
     embedding: Mapped[list] = mapped_column(VECTOR)

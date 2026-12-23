@@ -1,5 +1,15 @@
 # Implemented architecture
 
+## Default direct flow
+
+The default visitor is anonymous (`OPEN_ACCESS=true`, `RECOGNITION_MODE=direct`). The web client creates an expiring HttpOnly session automatically, requires explicit selfie consent and submits one image. The source is preindexed using real detection/recognition, storing unnamed `face_detections` (`participant_id=NULL`) after explicit group permission recorded on `trip`. A transient query vector uses exact pgvector cosine comparisons against published, current model/source/epoch rows. Group photos return whole originals, and matching sampled video times are stored in session-owned `search_results`. No enrollment reference, name, administrator review or code is required. Legacy tables/slots remain compatible.
+
+Model/quality/sampling changes invalidate direct pipeline identity; threshold changes affect queries without requiring source reindexing. Direct query publication rechecks source versions under the trip lock. Durable job payloads record ready-file count/completeness at search time so a partial search stays labeled after indexing completes. Features are published in token-owned batches, stale batches are cleaned, and withdrawal purges the entire unnamed index with epoch/token fencing. Anonymous sessions retain the existing search/media/export authorization boundaries and origin/rate limits.
+
+`bootstrap.py` initializes one trip and eight empty legacy slots from server configuration, records explicit group permission once and schedules discovery. `scheduler.py` discovers missing index jobs every minute, alongside durable dispatch/lease recovery and cleanup. Revocation survives restarts. `public_drive.py` is an explicit optional anonymous adapter for already-public Google folders, with bounded parsing, recursive page checkpoints, fixed Google endpoints and source validators. It does not change sharing or use browser credentials. Authenticated read-only Drive remains available. Shared persistent local artifacts are supported; the optional distributed Render topology needs private shared storage.
+
+The following diagram/enrollment discussion describes the **legacy private-code/provider topology**. Default direct flow and current startup commands are in [direct-flow.md](direct-flow.md).
+
 Trip Memories is one private trip with exactly eight participant slots and temporary code-authorized visitor sessions. There are no tenants or permanent visitor accounts.
 
 ```mermaid

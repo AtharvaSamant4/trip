@@ -199,6 +199,9 @@ def init(title: str = "Trip Memories", folder_id: str = ""):
                 from app.privacy import invalidate_media, invalidate_sessions
 
                 trip.consent_epoch += 1
+                trip.album_consented_at = None
+                trip.album_revoked_at = now()
+                trip.album_consent_version = None
                 invalidate_sessions(db)
                 for media in db.scalars(select(Media).where(Media.deleted_at.is_(None))):
                     media.deleted_at = now()
@@ -387,6 +390,16 @@ def index(kind: str = "all", rebuild: bool = False):
         )
         db.commit()
         typer.echo(f"Queued {count} media assets.")
+
+
+@cli.command()
+def withdraw_album():
+    """Withdraw album processing consent and erase its entire unnamed biometric index."""
+    from app.privacy import withdraw_album as erase
+
+    with get_db() as db:
+        erase(db)
+    typer.echo("Album face processing withdrawn. Biometric index erased and sessions invalidated.")
 
 
 @cli.command()

@@ -1,5 +1,9 @@
 # Run and deploy Trip Memories
 
+**Use [docs/direct-flow.md](docs/direct-flow.md) for the default open, one-selfie flow.** Startup now initializes, imports and indexes automatically after explicit group consent. No visitor code, enrollment, or administrator approval is required. Direct SFace uses the published operating point when the threshold is empty.
+
+The enrollment/code/calibration sections below are retained for **legacy mode only** (`RECOGNITION_MODE=enrolled`, `OPEN_ACCESS=false`; setup helper `--legacy-enrollment`). Provider configuration, restricted roles, storage, HTTPS and integration-test details still apply. Production on a single persistent host may use shared local artifacts; distributed/ephemeral Render services require shared private Supabase Storage. The default Compose environment is development; override `APP_ENV`/secure cookies/origins for internet production.
+
 This guide deploys the real application. Account creation, provider plans, your credentials, consent, model acceptance/calibration and DNS are manual operator actions. Database migrations, local restricted-role provisioning, model verification, background reconciliation, inference, source synchronization, searches, exports and cleanup are implemented in this repository.
 
 ## 1. Before using real trip media — manual

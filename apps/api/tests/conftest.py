@@ -4,6 +4,8 @@ os.environ.update(
     {
         "APP_ENV": "test",
         "DEMO_MODE": "true",
+        "OPEN_ACCESS": "false",
+        "RECOGNITION_MODE": "enrolled",
         "TRIP_ACCESS_CODE": "test-private-code-2026",
         "DATABASE_URL": "sqlite://",
         "REDIS_URL": "redis://localhost:6379/0",

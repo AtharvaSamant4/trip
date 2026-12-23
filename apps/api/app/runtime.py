@@ -19,6 +19,9 @@ def main():
             print(f"{error.code}: {error.message}", file=sys.stderr)
             raise SystemExit(1) from None
     if role == "api":
+        from app.bootstrap import bootstrap
+
+        bootstrap()
         command = [
             "uvicorn",
             "app.main:create_app",
@@ -54,6 +57,13 @@ def supervise_workers():
     processes = []
     try:
         for queue in ("interactive,celery", "media", "exports"):
+            from app.config import get_settings
+
+            concurrency = (
+                str(get_settings().media_worker_concurrency)
+                if queue == "media"
+                else os.environ.get("WORKER_CONCURRENCY", "1")
+            )
             processes.append(
                 subprocess.Popen(
                     [
@@ -64,7 +74,7 @@ def supervise_workers():
                         "--pool=solo" if os.name == "nt" else "--pool=prefork",
                         "--loglevel=INFO",
                         "--concurrency",
-                        os.environ.get("WORKER_CONCURRENCY", "1"),
+                        concurrency,
                         "-Q",
                         queue,
                         "-n",

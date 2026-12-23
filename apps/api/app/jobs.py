@@ -5,11 +5,11 @@ import time
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import and_, case, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
-from app.db import Artifact, FaceDetection, Job, Trip, get_db, now
+from app.db import Artifact, FaceDetection, Job, Media, Trip, get_db, now
 from app.errors import LeaseLost, ProductError
 
 log = logging.getLogger("trip.jobs")
@@ -85,32 +85,42 @@ def dispatch():
                 job.last_error_code, job.error_message = None, None
             else:
                 fail_related(db, job, terminal=True)
-        rows = list(
-            db.scalars(
-                select(Job)
-                .where(
-                    Job.status == "pending",
-                    Job.available_at <= now(),
-                    Job.attempts < get_settings().max_job_attempts,
-                    or_(Job.dispatched_at.is_(None), Job.dispatched_at < cutoff),
+        ids = []
+        # Select the oldest bounded window BEFORE checking redispatch age.
+        # Otherwise a large import floods Redis with repeated copies and an
+        # indexing backlog can starve newer searches in the global limit.
+        for queue, kinds, budget in (
+            ("interactive", ("search", "enroll"), 16),
+            ("exports", ("zip", "clip"), 4),
+            ("media", ("sync", "index"), 3 * get_settings().media_worker_concurrency),
+        ):
+            rows = list(
+                db.scalars(
+                    select(Job)
+                    .outerjoin(Media, Job.media_id == Media.id)
+                    .where(
+                        Job.status == "pending",
+                        Job.kind.in_(kinds),
+                        Job.available_at <= now(),
+                        Job.attempts < get_settings().max_job_attempts,
+                    )
+                    .order_by(
+                        case((Job.kind == "sync", 0), (Media.kind == "photo", 1), else_=2),
+                        Job.created_at,
+                        Job.id,
+                    )
+                    .with_for_update(skip_locked=True, of=Job)
+                    .limit(budget)
                 )
-                .with_for_update(skip_locked=True)
-                .limit(50)
             )
-        )
-        ids = [
-            (
-                str(job.id),
-                "interactive"
-                if job.kind in {"enroll", "search"}
-                else "exports"
-                if job.kind in {"zip", "clip"}
-                else "media",
-            )
-            for job in rows
-        ]
-        for job in rows:
-            job.dispatched_at = now()
+            for job in rows:
+                dispatched = (
+                    job.dispatched_at.replace(tzinfo=now().tzinfo) if job.dispatched_at else None
+                )
+                if dispatched and dispatched >= cutoff:
+                    continue
+                job.dispatched_at = now()
+                ids.append((str(job.id), queue))
         db.commit()
     for job_id, queue in ids:
         try:
@@ -159,6 +169,16 @@ def claim(job_id: uuid.UUID):
         ).scalar()
         db.commit()
     return token if result else None
+
+
+def notify(job_id, queue):
+    """Low-latency best effort; the durable reconciler recovers broker failures."""
+    try:
+        from app.worker import execute_job
+
+        execute_job.apply_async(args=[str(job_id)], queue=queue, retry=False)
+    except Exception:
+        log.warning("immediate_dispatch_deferred job=%s", job_id)
 
 
 class Context:
@@ -255,6 +275,12 @@ class Context:
         )
         if not row:
             raise LeaseLost()
+        if (
+            get_settings().recognition_mode == "direct"
+            and row.kind in {"index", "search"}
+            and (not trip or not trip.album_consented_at or trip.album_revoked_at)
+        ):
+            raise ProductError("consent_withdrawn", "Album face processing consent was withdrawn.")
         epoch = self.expected_epoch if epoch is None else epoch
         if epoch is not None and (not trip or trip.consent_epoch != epoch):
             raise ProductError(

@@ -22,7 +22,7 @@ export async function api(path: string, options: RequestInit = {}) {
     const data = await response.json().catch(() => ({}));
     const message =
       response.status === 401 && path !== "/access"
-        ? "Your session is locked. Enter the trip code again."
+        ? "Your session expired. Start a new search."
         : typeof data.detail === "string"
           ? data.detail
           : "Something went wrong. Please try again.";

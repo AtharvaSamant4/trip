@@ -8,11 +8,30 @@ import numpy as np
 from app.config import get_settings
 from app.errors import ProductError
 
+# Downloaded media must be self-contained. Reject playlists and network/file
+# indirection before a decoder can fetch URLs or open unrelated local files.
+LOCAL_INPUT = [
+    "-protocol_whitelist",
+    "file,pipe",
+    "-format_whitelist",
+    "mov,matroska,webm,avi,mpeg,mpegts,ogg,asf,flv",
+]
+
 
 def probe(path: Path) -> dict:
     try:
         result = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                *LOCAL_INPUT,
+                "-show_streams",
+                "-show_format",
+                "-of",
+                "json",
+                str(path),
+            ],
             capture_output=True,
             timeout=45,
             check=True,
@@ -67,6 +86,7 @@ def frames(path: Path, info: dict, check=lambda: None):
         "error",
         "-threads",
         "2",
+        *LOCAL_INPUT,
         "-i",
         str(path),
         "-an",
@@ -122,7 +142,7 @@ def transcode(
     args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2"]
     if start is not None:
         args += ["-ss", str(start)]
-    args += ["-i", str(source)]
+    args += [*LOCAL_INPUT, "-i", str(source)]
     if start is not None and end is not None:
         args += ["-t", str(end - start)]
     args += [

@@ -50,6 +50,8 @@ type Progress = {
   message?: string;
 };
 type Results = {
+  album_complete?: boolean;
+  indexed_media_count?: number;
   id: string;
   mode: "mock" | "real";
   status?: string;
@@ -70,6 +72,15 @@ type Export = {
   progress?: Progress;
 };
 type History = { id: string; created_at: string; status: string };
+type Album = {
+  scan_complete?: boolean;
+  total: number;
+  ready: number;
+  failed: number;
+  syncing: boolean;
+  indexing: number;
+  consent_enabled: boolean;
+};
 
 async function loadResults(id: string): Promise<Results> {
   const first: Results = await (await api(`/searches/${id}`)).json();
@@ -116,6 +127,10 @@ export function MemorySearch() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [unlocked, setUnlocked] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [openAccess, setOpenAccess] = useState(true);
+  const [direct, setDirect] = useState(true);
+  const [publicSource, setPublicSource] = useState(false);
+  const [album, setAlbum] = useState<Album | null>(null);
   const [code, setCode] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
@@ -146,35 +161,43 @@ export function MemorySearch() {
 
   useEffect(() => {
     let mounted = true;
-    api("/info")
-      .then((response) => response.json())
-      .then((data) => {
-        if (mounted) {
-          if (data.title) setTripTitle(data.title);
-          if (data.privacy_contact) setPrivacyContact(data.privacy_contact);
-        }
-      })
-      .catch((failure) => {
-        if (mounted && failure.status !== 401)
-          setNotice(
-            "Trip details are temporarily unavailable. Please try again shortly.",
-          );
-      });
-    api("/session")
-      .then((response) => response.json())
-      .then(async (data) => {
+    async function connect() {
+      const data = await (await api("/info")).json();
+      if (mounted) {
+        if (data.title) setTripTitle(data.title);
+        if (data.privacy_contact) setPrivacyContact(data.privacy_contact);
+        setOpenAccess(Boolean(data.open_access));
+        setDirect(data.recognition_mode === "direct");
+        setPublicSource(data.source_visibility === "public_link");
+      }
+      let response;
+      try {
+        response = await api("/session");
+      } catch (failure) {
+        if (
+          !(failure as { status?: number }).status ||
+          (failure as { status?: number }).status !== 401 ||
+          !data.open_access
+        )
+          throw failure;
+        await api("/session", { method: "POST" });
+        response = await api("/session");
+      }
+      const session = await response.json();
+      if (!mounted) return;
+      setUnlocked(true);
+      setDemo(session.mode === "mock");
+      setSetupMessage(session.search_setup_message || "");
+      setAlbum(session.album || null);
+      if (session.mode === "real") {
+        const previous = await (await api("/searches")).json();
         if (!mounted) return;
-        setUnlocked(true);
-        setDemo(data.mode === "mock");
-        setSetupMessage(data.search_setup_message || "");
-        if (data.mode === "real") {
-          const previous = await (await api("/searches")).json();
-          if (!mounted) return;
-          setHistory(previous.items);
-          if (previous.items.length)
-            setResults(await loadResults(previous.items[0].id));
-        }
-      })
+        setHistory(previous.items);
+        if (previous.items.length)
+          setResults(await loadResults(previous.items[0].id));
+      }
+    }
+    connect()
       .catch((failure) => {
         if (mounted && failure.status !== 401) reportError(failure);
       })
@@ -185,6 +208,22 @@ export function MemorySearch() {
       mounted = false;
     };
   }, []);
+  useEffect(() => {
+    if (!unlocked || !direct) return;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      try {
+        const session = await (await api("/session")).json();
+        if (!stopped) setAlbum(session.album || null);
+      } catch (failure) {
+        if (!stopped) reportError(failure);
+      }
+    }, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [unlocked, direct]);
   useEffect(() => {
     if (results?.status === "failed")
       setError(
@@ -272,19 +311,31 @@ export function MemorySearch() {
 
   function chooseFiles(incoming: FileList | null) {
     if (!incoming?.length) return;
-    const next = [...files, ...Array.from(incoming)];
+    const next = direct
+      ? Array.from(incoming)
+      : [...files, ...Array.from(incoming)];
+    if (direct && next.length !== 1) {
+      setError("Choose one clear selfie with only your face.");
+      return;
+    }
     if (next.length > 3) {
       setError("Choose up to three reference photos.");
       return;
     }
-    if (next.some((file) => file.size > 4 * 1024 * 1024)) {
-      setError("Each photo must be 4 MB or smaller.");
+    if (next.some((file) => file.size > 64 * 1024 * 1024)) {
+      setError("Choose a phone photo smaller than 64 MB.");
       return;
     }
     if (
       next.some(
         (file) =>
-          !["image/jpeg", "image/png", "image/webp"].includes(file.type),
+          ![
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/heic",
+            "image/heif",
+          ].includes(file.type),
       )
     ) {
       setError("Choose JPEG, PNG, or WebP photos.");
@@ -467,7 +518,8 @@ export function MemorySearch() {
           <button onClick={() => setPrivacyOpen(true)}>Your privacy</button>
         </nav>
         <span className="private-pill">
-          <LockKeyhole size={12} /> Just our circle
+          <LockKeyhole size={12} />{" "}
+          {openAccess ? "No signup needed" : "Just our circle"}
         </span>
       </header>
 
@@ -499,7 +551,7 @@ export function MemorySearch() {
                 <i>M</i>
                 <i>+5</i>
               </span>
-              <span>A little corner of the internet. Just for us.</span>
+              <span>A little corner of the internet. Our trip, together.</span>
             </div>
           </div>
           <div
@@ -544,7 +596,8 @@ export function MemorySearch() {
             <Download size={18} /> Keep them in full quality
           </span>
           <span>
-            <ShieldCheck size={18} /> Private by design
+            <ShieldCheck size={18} />{" "}
+            {publicSource ? "Consent for every search" : "Private by design"}
           </span>
         </div>
 
@@ -569,7 +622,7 @@ export function MemorySearch() {
                 <p>
                   {demo
                     ? "This is a working demo with illustrated results."
-                    : "Private memories for eight friends. Your selfies are used only for your consented search, then removed."}
+                    : "Memories for eight friends. Your selfie is used only for your consented search, then removed."}
                 </p>
               </div>
             </div>
@@ -583,11 +636,24 @@ export function MemorySearch() {
               <span className="step-label">
                 {unlocked ? "02 / FIND YOUR MOMENTS" : "01 / COME ON IN"}
               </span>
-              <span className="demo-badge">{demo ? "DEMO" : "PRIVATE"}</span>
+              <span className="demo-badge">
+                {demo ? "DEMO" : openAccess ? "NO SIGNUP" : "PRIVATE"}
+              </span>
             </div>
             {checking ? (
               <div className="loading-state">
                 <LoaderCircle className="spin" /> Checking your private session…
+              </div>
+            ) : !unlocked && openAccess ? (
+              <div>
+                <h3>Find your moments.</h3>
+                <p>No account or code needed.</p>
+                <button
+                  className="primary-button full"
+                  onClick={() => window.location.reload()}
+                >
+                  Start a new search
+                </button>
               </div>
             ) : !unlocked ? (
               <form onSubmit={unlock}>
@@ -649,10 +715,11 @@ export function MemorySearch() {
               <form onSubmit={search}>
                 <h3>Let&apos;s start with you.</h3>
                 <p>
-                  Add up to three clear photos of yourself.
+                  {direct
+                    ? "Upload one clear selfie."
+                    : "Add up to three clear photos of yourself."}
                   <br />
-                  Use a well-lit photo with only your face. Different angles can
-                  help.
+                  Use a well-lit photo with only your face.
                 </p>
                 <label
                   className="upload-zone"
@@ -665,8 +732,8 @@ export function MemorySearch() {
                   <input
                     aria-label="Upload reference photos"
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    multiple
+                    accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+                    multiple={!direct}
                     onChange={(e) => {
                       chooseFiles(e.target.files);
                       e.target.value = "";
@@ -674,14 +741,16 @@ export function MemorySearch() {
                   />
                   <Upload size={25} strokeWidth={1.3} />
                   <strong>Drop a selfie here, or browse</strong>
-                  <span>JPEG, PNG, WebP · up to 4 MB each · max 20 MP</span>
+                  <span>
+                    JPEG, PNG, WebP · phone photos are resized before upload
+                  </span>
                 </label>
                 <label className="camera-button">
                   <Camera size={16} /> Take a photo on mobile
                   <input
                     aria-label="Take a selfie"
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/*"
                     capture="user"
                     onChange={(e) => {
                       chooseFiles(e.target.files);
@@ -722,7 +791,14 @@ export function MemorySearch() {
                 </label>
                 <button
                   className="primary-button full"
-                  disabled={busy || !files.length || !consent}
+                  disabled={
+                    busy ||
+                    !files.length ||
+                    !consent ||
+                    (direct &&
+                      Boolean(album) &&
+                      (!album?.ready || !album?.consent_enabled))
+                  }
                 >
                   {busy ? (
                     <>
@@ -748,6 +824,46 @@ export function MemorySearch() {
             )}
           </div>
         </section>
+        {direct &&
+          album &&
+          (album.scan_complete === false ||
+            album.syncing ||
+            album.indexing > 0 ||
+            album.ready < album.total ||
+            !album.consent_enabled) && (
+            <div className="job-panel" role="status">
+              <strong>
+                {!album.consent_enabled
+                  ? "Album face processing is paused."
+                  : "Preparing the trip album"}
+              </strong>
+              <p>
+                {album.ready} of {album.total} files ready
+                {album.syncing ? " · discovering nested folders" : ""}
+                {album.failed
+                  ? ` · ${album.failed} files need another attempt`
+                  : ""}
+                .
+              </p>
+              <p>
+                {album.ready
+                  ? "You can search the ready files now. More matches may become available as preparation finishes; upload your selfie again to include them."
+                  : "The first import takes time. This page updates automatically; selfie search opens as soon as the first files are ready."}
+              </p>
+            </div>
+          )}
+        {direct &&
+          results?.status === "ready" &&
+          results.album_complete === false && (
+            <div className="job-panel" role="status">
+              <p>
+                This search covers the{" "}
+                {results.indexed_media_count ?? "already prepared"} files ready
+                at search time. Upload your selfie again after preparation
+                finishes to include later files.
+              </p>
+            </div>
+          )}
         {busy && uploadPercent !== null && (
           <div className="job-panel" aria-live="polite">
             <p>Uploading references · {uploadPercent}%</p>
@@ -869,7 +985,7 @@ export function MemorySearch() {
                     scrollToSearch();
                   }}
                 >
-                  Re-enter code
+                  {openAccess ? "Start a new search" : "Re-enter code"}
                 </button>
               )}
             </p>
@@ -1092,7 +1208,7 @@ export function MemorySearch() {
           <div className="how-heading">
             <p className="eyebrow">LESS SCROLLING. MORE REMINISCING.</p>
             <h2>Back to the good bits.</h2>
-            <p>Your private trip album, in three simple steps.</p>
+            <p>Your trip album, in three simple steps.</p>
           </div>
           <div className="how-grid">
             <div>
@@ -1100,8 +1216,9 @@ export function MemorySearch() {
               <Camera size={24} strokeWidth={1.3} />
               <h3>Show up as yourself.</h3>
               <p>
-                A selfie is all it takes. Add a few angles to help us find you
-                in the crowd.
+                {direct
+                  ? "One clear, well-lit selfie with only your face is all it takes."
+                  : "A selfie is all it takes. Add a few angles to help us find you in the crowd."}
               </p>
             </div>
             <div>
@@ -1171,10 +1288,14 @@ export function MemorySearch() {
           exports. Downloads already saved to your device cannot be recalled.
         </p>
         <p>
-          Enrollment references and indexed face vectors are retained only with
-          explicit consent. To withdraw enrollment consent or delete biometric
-          data, contact the trip administrator. Original trip media remains in
-          the private Google Drive folder.
+          {direct
+            ? "The album contains unnamed face features, indexed with the trip participants’ consent. No enrollment or review is needed for a search. Withdrawing album processing consent purges the complete face index."
+            : "Enrollment references and indexed face vectors are retained only with explicit consent."}
+        </p>
+        <p>
+          {publicSource
+            ? "The trip owner has shared the original Google Drive folder with anyone who has its link. These originals are publicly accessible through Google Drive. Your selfie, search results and exports remain tied to this browser session."
+            : "Original trip media remains in the private Google Drive folder."}
         </p>
         <p>{privacyContact}</p>
         {error && (

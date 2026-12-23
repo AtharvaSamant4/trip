@@ -6,7 +6,7 @@ import json
 import os
 import secrets
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from argon2 import PasswordHasher
 from cryptography.fernet import Fernet
@@ -25,6 +25,25 @@ def main():
     parser.add_argument("--backend", choices=["sface", "arcface"], default="sface")
     parser.add_argument("--accept-model-license", action="store_true")
     parser.add_argument(
+        "--folder",
+        help="Google Drive folder URL or ID; imported recursively on startup",
+    )
+    parser.add_argument(
+        "--public-drive",
+        action="store_true",
+        help="Use a folder already shared with anyone with its link",
+    )
+    parser.add_argument(
+        "--consent-confirmed",
+        action="store_true",
+        help="Confirm explicit permission from everyone whose faces will be indexed",
+    )
+    parser.add_argument(
+        "--legacy-enrollment",
+        action="store_true",
+        help="Use the older private code/enrollment flow instead",
+    )
+    parser.add_argument(
         "--upgrade",
         action="store_true",
         help="Preserve existing local DB credentials; create a private backup.",
@@ -40,9 +59,11 @@ def main():
         parser.error(
             "Read MODEL_LICENSES.md, then explicitly pass --accept-model-license."
         )
-    code = getpass.getpass("Choose the shared trip code (12+ characters): ")
-    if len(code) < 12 or code != getpass.getpass("Repeat trip code: "):
-        parser.error("Codes must match and contain at least twelve characters.")
+    code = ""
+    if args.legacy_enrollment:
+        code = getpass.getpass("Choose the shared trip code (12+ characters): ")
+        if len(code) < 12 or code != getpass.getpass("Repeat trip code: "):
+            parser.error("Codes must match and contain at least twelve characters.")
     values = dict(dotenv_values(root / ".env.example"))
     if path.exists():
         previous = path.read_bytes()
@@ -66,7 +87,9 @@ def main():
             "APP_ENV": "development",
             "DEMO_MODE": "false",
             "COOKIE_SECURE": "false",
-            "TRIP_ACCESS_CODE_HASH": PasswordHasher().hash(code),
+            "TRIP_ACCESS_CODE_HASH": PasswordHasher().hash(code) if code else "",
+            "OPEN_ACCESS": "false" if args.legacy_enrollment else "true",
+            "RECOGNITION_MODE": "enrolled" if args.legacy_enrollment else "direct",
             "ARTIFACT_ENCRYPTION_KEY": values.get("ARTIFACT_ENCRYPTION_KEY")
             or Fernet.generate_key().decode(),
             "APP_DATABASE_PASSWORD": values.get("APP_DATABASE_PASSWORD")
@@ -75,6 +98,22 @@ def main():
             "MODEL_LICENSE_ACCEPTED": "true",
         }
     )
+    if args.folder:
+        folder = args.folder.rstrip("/")
+        if folder.startswith("https://"):
+            parsed = urlparse(folder)
+            if parsed.hostname != "drive.google.com" or "/folders/" not in parsed.path:
+                parser.error("Use a Google Drive folder URL or its ID")
+            folder = parsed.path.rstrip("/").split("/")[-1]
+        import re
+
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{3,200}", folder):
+            parser.error("Invalid Google Drive folder identifier")
+        values["SOURCE_FOLDER_ID"] = folder
+    if args.public_drive:
+        values["DRIVE_ACCESS_MODE"] = "public_link"
+    if args.consent_confirmed:
+        values["TRIP_BIOMETRIC_CONSENT_CONFIRMED"] = "true"
     if (
         not values.get("POSTGRES_PASSWORD")
         or values["POSTGRES_PASSWORD"] == "change-local-owner-password"
@@ -97,9 +136,13 @@ def main():
             "Licensed ArcFace ONNX HTTPS URL (hidden): "
         )
         values["ARCFACE_MODEL_SHA256"] = input("Expected ArcFace SHA-256: ").strip()
-    threshold = input(
-        "Calibrated SIMILARITY_THRESHOLD (leave empty until evaluation): "
-    ).strip()
+    threshold = (
+        input(
+            "Calibrated SIMILARITY_THRESHOLD (leave empty until evaluation): "
+        ).strip()
+        if args.legacy_enrollment or args.backend == "arcface"
+        else ""
+    )
     if threshold:
         number = float(threshold)
         if not -1 <= number <= 1:
@@ -118,7 +161,7 @@ def main():
         output.write(text)
     temporary.replace(path)
     print(
-        "Saved private local .env. No plaintext trip code was stored. Follow DEPLOYMENT.md for startup and calibration."
+        "Saved private local .env. Follow DEPLOYMENT.md, then start Docker Compose. Direct SFace search needs no visitor account, enrollment or review."
     )
 
 

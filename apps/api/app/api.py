@@ -11,7 +11,8 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from app.auth import Db, Queue, Visitor, forget, limit, owned_search, unlock
+from app.auth import Db, Queue, Visitor, forget, limit, owned_search, start_session, unlock
+from app.auth import visitor as find_visitor
 from app.config import get_settings
 from app.db import (
     AccessSession,
@@ -30,7 +31,7 @@ from app.delivery import artifact_file, original
 from app.errors import ProductError
 from app.jobs import enqueue
 from app.main import COOKIE, BodyLimitMiddleware
-from app.services.faces import CALIBRATION_REQUIRED, manifest, pipeline_version
+from app.services.faces import CALIBRATION_REQUIRED, manifest, pipeline_version, search_threshold
 from app.services.images import decode_image
 from app.services.storage import stage, store
 
@@ -127,8 +128,11 @@ def create_product_app():
             "title": trip.name if trip else "Trip Memories",
             "privacy_contact": settings.privacy_contact,
             "mode": "real",
-            "reference_limit": 3,
+            "reference_limit": 1 if settings.recognition_mode == "direct" else 3,
             "max_reference_bytes": 4 * 1024 * 1024,
+            "open_access": settings.open_access,
+            "recognition_mode": settings.recognition_mode,
+            "source_visibility": settings.drive_access_mode,
         }
 
     class Access(BaseModel):
@@ -138,6 +142,19 @@ def create_product_app():
     def access(body: Access, request: Request, response: Response, db: Db, redis: Queue):
         return unlock(body.code, request, response, db, redis)
 
+    @app.post("/api/v1/session", status_code=201)
+    def anonymous_session(request: Request, response: Response, db: Db, redis: Queue):
+        if not settings.open_access:
+            raise HTTPException(403, "A trip access code is required.")
+        try:
+            current = find_visitor(request, db)
+            return {"expires_at": current.expires_at, "mode": "real"}
+        except HTTPException as error:
+            if error.status_code != 401:
+                raise
+        limit(redis, request, "anonymous-session", count=30)
+        return start_session(response, db)
+
     @app.get("/api/v1/session")
     def session(visitor: Visitor, db: Db):
         indexing = db.scalar(
@@ -145,13 +162,41 @@ def create_product_app():
             .select_from(Job)
             .where(Job.kind == "index", Job.status.in_(["pending", "running"]))
         )
+        counts = dict(
+            db.execute(
+                select(Media.status, func.count())
+                .where(Media.deleted_at.is_(None))
+                .group_by(Media.status)
+            ).all()
+        )
+        syncing = bool(
+            db.scalar(
+                select(Job.id)
+                .where(Job.kind == "sync", Job.status.in_(["pending", "running"]))
+                .limit(1)
+            )
+        )
+        trip = db.get(Trip, True)
         return {
             "expires_at": visitor.expires_at,
             "mode": "real",
             "album_indexing": indexing,
             "search_setup_message": (
-                CALIBRATION_REQUIRED if settings.similarity_threshold is None else None
+                CALIBRATION_REQUIRED
+                if settings.recognition_mode == "enrolled" and settings.similarity_threshold is None
+                else None
             ),
+            "album": {
+                "total": sum(counts.values()),
+                "ready": counts.get("ready", 0),
+                "failed": counts.get("failed", 0),
+                "syncing": syncing,
+                "scan_complete": bool(trip and trip.sync_generation),
+                "indexing": indexing,
+                "consent_enabled": bool(
+                    trip and trip.album_consented_at and not trip.album_revoked_at
+                ),
+            },
         }
 
     @app.delete("/api/v1/session", status_code=204)
@@ -174,6 +219,8 @@ def create_product_app():
             limit(redis, request, "search", count=24)
             if not consent:
                 raise HTTPException(422, "Consent is required for a private biometric search.")
+            if settings.recognition_mode == "direct" and len(references) != 1:
+                raise HTTPException(422, "Choose one clear selfie with only your face.")
             if not 1 <= len(references) <= 3:
                 raise HTTPException(422, "Choose one to three reference photos.")
             if (
@@ -191,6 +238,12 @@ def create_product_app():
             if not trip:
                 raise HTTPException(503, "The administrator has not initialized this trip.")
             version = pipeline_version()
+            if settings.recognition_mode == "direct":
+                search_threshold()
+                if not trip.album_consented_at or trip.album_revoked_at:
+                    raise HTTPException(
+                        409, "Album face processing is paused because consent is unavailable."
+                    )
             active = db.scalar(
                 select(func.count())
                 .select_from(Participant)
@@ -211,7 +264,11 @@ def create_product_app():
                     Media.indexed_model == version,
                 )
             )
-            if not active or not indexed:
+            if settings.recognition_mode == "direct" and not indexed:
+                raise HTTPException(
+                    409, "The first trip photos are still being prepared. Please try again shortly."
+                )
+            if settings.recognition_mode == "enrolled" and (not active or not indexed):
                 raise HTTPException(
                     409,
                     "The album is still being prepared. Ask the administrator to complete enrollment and indexing before searching.",
@@ -240,7 +297,7 @@ def create_product_app():
                         AccessSession.id == visitor.id, AccessSession.expires_at > now()
                     )
                 ):
-                    raise HTTPException(401, "Your session expired. Enter the trip code again.")
+                    raise HTTPException(401, "Your session expired. Start a new search.")
                 if not current or current.consent_epoch != epoch:
                     raise HTTPException(409, "Enrollment changed. Please submit a fresh search.")
                 if (
@@ -269,13 +326,16 @@ def create_product_app():
             )
             db.add(search)
             db.flush()
-            enqueue(
+            job = enqueue(
                 db,
                 "search",
                 f"search:{search.id}",
                 {"search_id": str(search.id), "references": [str(row.id) for row in artifacts]},
             )
             db.commit()
+            from app.jobs import notify
+
+            await run_in_threadpool(notify, job.id, "interactive")
             return {"id": search.id, "status": "pending", "mode": "real"}
         finally:
             for upload in references:
@@ -341,21 +401,20 @@ def create_product_app():
             ).all()
         )
         participant = db.get(Participant, search.participant_id) if search.participant_id else None
-        times = {}
-        if rows and search.participant_id:
-            for media_id, value in db.execute(
-                select(Appearance.media_id, Appearance.start_ms)
-                .where(
-                    Appearance.media_id.in_([row.id for row in rows]),
-                    Appearance.participant_id == search.participant_id,
+        times = dict(
+            db.execute(
+                select(SearchResult.media_id, SearchResult.matching_timestamps_ms).where(
+                    SearchResult.search_id == search.id,
+                    SearchResult.media_id.in_([row.id for row in rows]),
                 )
-                .order_by(Appearance.start_ms)
-            ):
-                times.setdefault(media_id, []).append(value)
+            ).all()
+        )
         return {
             "id": search.id,
             "mode": "real",
             "status": search.status,
+            "album_complete": job.payload.get("album_complete") if job else None,
+            "indexed_media_count": job.payload.get("indexed_media_count") if job else None,
             "progress": job_json(job),
             "error_code": search.error_code,
             "message": search.error_message,
@@ -475,7 +534,14 @@ def create_product_app():
                     Appearance.start_ms == body.start_ms,
                 )
             )
-            if not appearance:
+            if settings.recognition_mode == "direct":
+                match = db.get(SearchResult, (search.id, rows[0].id))
+                if not match or body.start_ms not in match.matching_timestamps_ms:
+                    raise HTTPException(404, "Matching appearance not found.")
+                from types import SimpleNamespace
+
+                appearance = SimpleNamespace(start_ms=body.start_ms, end_ms=body.start_ms + 1000)
+            elif not appearance:
                 raise HTTPException(404, "Matching appearance not found.")
             start = max(0, appearance.start_ms - round(settings.clip_padding_seconds * 1000))
             end = min(

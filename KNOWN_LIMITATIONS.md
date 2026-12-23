@@ -1,5 +1,16 @@
 # Known limitations and honest verification boundaries
 
+## Current default direct mode
+
+- No visitor enrollment/review/login is required. The source must still be processed once before quick selfie queries. Large nested photo/video collections may take hours; partial searches stay labeled and need a fresh selfie to include later files because query vectors are not retained.
+- SFace defaults to OpenCV's published 0.363 cosine operating point, not trip-specific calibration. False matches/misses are possible. Video sampling, quality filters, occlusion and small faces prevent a promise of every appearance.
+- Public-link Drive is supported without Google credentials, but originals remain accessible outside the app. Google quotas, HTML changes, restrictions and weaker HTTP source validators can interrupt this adapter. Authenticated private Drive and private Supabase integration tests still need dedicated credentials.
+- Group withdrawal purges the complete unnamed index; identifying and deleting just one person's unnamed source embeddings is not implemented. Restart does not reverse withdrawal.
+- ZIP/original/video limits and scratch space remain finite (defaults: 4 GB ZIP contents, 2 GB original, 2-hour video). Large selections need splitting or deliberate capacity/limit changes.
+- Physical iOS Safari/Android camera acceptance, trip-specific accuracy, separately licensed ArcFace weights and internet deployment remain separate verification steps. See [the current guide](docs/direct-flow.md) and current verification report.
+
+The older enrollment/code/calibration statements below apply only to legacy mode (`RECOGNITION_MODE=enrolled`, `OPEN_ACCESS=false`).
+
 The source contains real inference, enrollment, Drive synchronization/delivery, video processing, durable jobs, persisted searches, exports and deletion implementations. Production does not substitute synthetic gallery results for missing credentials.
 
 ## Requires operator credentials or configuration

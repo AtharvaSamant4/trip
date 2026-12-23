@@ -104,9 +104,11 @@ test("access, consent, selection, download, and deletion flow", async ({
 test("API errors are visible and consent cannot be skipped", async ({
   page,
 }) => {
-  await page.route("**/api/v1/**", (route) =>
-    route.fulfill({ status: 401, json: { detail: "Invalid code" } }),
-  );
+  await page.route("**/api/v1/**", (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/info"))
+      return route.fulfill({ json: { open_access: false, mode: "real" } });
+    return route.fulfill({ status: 401, json: { detail: "Invalid code" } });
+  });
   await page.goto("/");
   await page.getByLabel("Trip access code").fill("wrong-code");
   await page.getByRole("button", { name: "Open our album" }).click();

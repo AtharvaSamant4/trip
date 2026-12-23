@@ -227,7 +227,12 @@ def sync_drive(ctx, payload):
         raise ProductError(
             "source_changed", "The Drive source changed. Start a new synchronization."
         )
-    version = pipeline_version()
+    try:
+        version = pipeline_version()
+    except ProductError as error:
+        if error.code != "threshold_unset":
+            raise
+        version = None  # Metadata discovery never requires biometric enrollment.
     while checkpoint["folders"]:
         ctx.check()
         folder = checkpoint["folders"][0]
@@ -282,9 +287,16 @@ def sync_drive(ctx, payload):
                 media.updated_at = now()
                 checkpoint["count"] += 1
                 if (
-                    media.indexed_version != source_version
-                    or media.indexed_model != version
-                    or media.indexed_epoch != trip.consent_epoch
+                    version is not None
+                    and (
+                        get_settings().recognition_mode != "direct"
+                        or (trip.album_consented_at and not trip.album_revoked_at)
+                    )
+                    and (
+                        media.indexed_version != source_version
+                        or media.indexed_model != version
+                        or media.indexed_epoch != trip.consent_epoch
+                    )
                 ):
                     pipeline = f"{version}:e{trip.consent_epoch}"
                     indexing = enqueue(
@@ -379,7 +391,11 @@ def index_media(ctx, payload):
         ):
             return
         refs = active_references(db, model.version)
-        if not refs:
+        if settings.recognition_mode == "direct":
+            trip = db.get(Trip, True)
+            if not trip.album_consented_at or trip.album_revoked_at:
+                raise ProductError("consent_required", "Album face processing is not enabled.")
+        elif not refs:
             raise ProductError(
                 "no_enrollment", "Enroll consenting participants with this model before indexing."
             )
@@ -433,15 +449,20 @@ def index_media(ctx, payload):
                 # not outlive the temporary artifact's cleanup deadline.
                 thumb_data = thumbnail(image)
             for face in model.detect(image):
-                match = identify(
-                    face.embedding, refs, settings.similarity_threshold, settings.identity_margin
-                )
-                if not match:
-                    continue  # Unmatched/bystander embeddings are discarded here.
-                participant, score = match
-                best[participant] = max(best.get(participant, -1), score)
-                if timestamp is not None:
-                    observations[participant].append(timestamp)
+                participant = None
+                if settings.recognition_mode == "enrolled":
+                    match = identify(
+                        face.embedding,
+                        refs,
+                        settings.similarity_threshold,
+                        settings.identity_margin,
+                    )
+                    if not match:
+                        continue
+                    participant, score = match
+                    best[participant] = max(best.get(participant, -1), score)
+                    if timestamp is not None:
+                        observations[participant].append(timestamp)
                 pending.append(
                     FaceDetection(
                         media_id=identity,
@@ -547,6 +568,10 @@ def index_media(ctx, payload):
 
 
 def search_faces(ctx, payload):
+    if get_settings().recognition_mode == "direct":
+        from app.direct_search import search_album
+
+        return search_album(ctx, payload)
     with get_db() as db:
         previous = db.get(Search, uuid.UUID(payload["search_id"]))
         if previous and previous.status == "ready":

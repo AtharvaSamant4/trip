@@ -4,6 +4,111 @@ import path from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
+test("open album creates a session automatically and accepts one consented selfie without enrollment", async ({
+  page,
+}) => {
+  let session = false,
+    searches = 0,
+    submitted = false,
+    ready = 10;
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const endpoint = new URL(request.url()).pathname;
+    if (endpoint.endsWith("/info"))
+      return route.fulfill({
+        json: {
+          title: "Open trip",
+          mode: "real",
+          open_access: true,
+          recognition_mode: "direct",
+          source_visibility: "public_link",
+        },
+      });
+    if (endpoint.endsWith("/session")) {
+      if (request.method() === "POST") session = true;
+      if (request.method() === "DELETE") {
+        session = false;
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({
+        status: session ? 200 : 401,
+        json: {
+          mode: "real",
+          album: {
+            total: 12,
+            ready,
+            failed: 0,
+            syncing: ready !== 12,
+            indexing: 12 - ready,
+            consent_enabled: true,
+          },
+        },
+      });
+    }
+    if (endpoint.endsWith("/searches")) {
+      if (request.method() === "POST") {
+        searches++;
+        submitted = true;
+        const body = request.postDataBuffer()!.toString();
+        expect((body.match(/name="references"/g) || []).length).toBe(1);
+        expect(body).toContain('name="consent"');
+        return route.fulfill({
+          status: 202,
+          json: { id: "open-selfie", mode: "real", status: "pending" },
+        });
+      }
+      return route.fulfill({ json: { items: [] } });
+    }
+    if (endpoint.endsWith("/open-selfie"))
+      return route.fulfill({
+        json: {
+          id: "open-selfie",
+          mode: "real",
+          status: "ready",
+          album_complete: false,
+          indexed_media_count: 10,
+          items: [],
+          total: 0,
+        },
+      });
+    throw new Error(`Unexpected visitor route ${endpoint}`);
+  });
+  await page.goto("/");
+  await expect(page.getByLabel("Upload reference photos")).toBeAttached();
+  await expect(page.getByLabel("Trip access code")).toHaveCount(0);
+  await expect(page.getByText("Upload one clear selfie.")).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "10 of 12 files ready" }),
+  ).toBeVisible();
+  const picker = page.getByLabel("Upload reference photos");
+  await expect(picker).not.toHaveAttribute("multiple");
+  await picker.setInputFiles(
+    path.join(__dirname, "../../api/tests/fixtures/synthetic-pair.png"),
+  );
+  await expect(
+    page.getByRole("button", { name: "Find my photos & videos" }),
+  ).toBeDisabled();
+  await page.getByRole("checkbox", { name: /I consent/ }).check();
+  await page.getByRole("button", { name: "Find my photos & videos" }).click();
+  await expect.poll(() => submitted).toBe(true);
+  expect(searches).toBe(1);
+  ready = 12;
+  await expect(
+    page.getByText(/This search covers the 10 files ready at search time/),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Your face, your choice" }).click();
+  await expect(
+    page.getByText(/publicly accessible through Google Drive/),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Delete my session & search data" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Start a new search", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Trip access code")).toHaveCount(0);
+});
+
 test("missing calibration blocks photos before upload and can be checked again", async ({
   page,
 }) => {

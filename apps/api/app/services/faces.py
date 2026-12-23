@@ -66,20 +66,32 @@ def manifest(path: Path, verify: bool = False) -> tuple[dict, str]:
         ) from None
 
 
+def search_threshold() -> float:
+    settings = get_settings()
+    if settings.similarity_threshold is not None:
+        return settings.similarity_threshold
+    # OpenCV's published SFace cosine operating point (LFW example), not a
+    # guarantee of accuracy on this trip. Other models require their own value.
+    data, _ = manifest(settings.model_manifest)
+    if settings.recognition_mode == "direct" and data["backend"] == "sface":
+        return 0.363
+    raise ProductError("threshold_unset", CALIBRATION_REQUIRED)
+
+
 def pipeline_version() -> str:
     settings = get_settings()
-    if settings.similarity_threshold is None:
+    if settings.recognition_mode == "enrolled" and settings.similarity_threshold is None:
         raise ProductError("threshold_unset", CALIBRATION_REQUIRED)
     _, version = manifest(settings.model_manifest)
     config = (
         version,
-        settings.similarity_threshold,
-        settings.identity_margin,
+        settings.similarity_threshold if settings.recognition_mode == "enrolled" else None,
+        settings.identity_margin if settings.recognition_mode == "enrolled" else None,
         settings.video_fps,
         settings.appearance_gap_seconds,
         settings.min_face_pixels,
         settings.min_blur_variance,
-        "trip-pipeline-2",
+        "trip-direct-1" if settings.recognition_mode == "direct" else "trip-pipeline-2",
     )
     return hashlib.sha256(json.dumps(config).encode()).hexdigest()[:32]
 

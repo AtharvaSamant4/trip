@@ -18,6 +18,12 @@ ID = re.compile(r"^[a-zA-Z0-9_-]{3,200}$")
 
 class Drive:
     def __init__(self, credentials_file: Path | None = None):
+        self.public = None
+        if get_settings().drive_access_mode == "public_link" and credentials_file is None:
+            from app.services.public_drive import PublicDrive
+
+            self.public = PublicDrive()
+            return
         source = credentials_file or get_settings().drive_credentials_file
         inline = get_settings().drive_credentials_json
         if (not source or not source.is_file()) and not inline:
@@ -41,6 +47,12 @@ class Drive:
 
     @contextmanager
     def response(self, file_id: str, *, media=False, range_header=None, params=None):
+        if self.public is not None:
+            with self.public.response(
+                file_id, media=media, range_header=range_header, params=params
+            ) as response:
+                yield response
+            return
         if not ID.fullmatch(file_id):
             raise ProductError("invalid_drive_id", "The configured Drive identifier is invalid.")
         query = {"supportsAllDrives": "true", **(params or {})}
@@ -79,10 +91,14 @@ class Drive:
             ) from None
 
     def stat(self, file_id: str) -> dict:
+        if self.public is not None:
+            return self.public.stat(file_id)
         with self.response(file_id, params={"fields": FIELDS}) as response:
             return response.json()
 
     def page(self, folder_id: str, page_token: str | None = None) -> dict:
+        if self.public is not None:
+            return self.public.page(folder_id, page_token)
         if not ID.fullmatch(folder_id):
             raise ProductError("invalid_drive_id", "The Drive folder identifier is invalid.")
         params = {

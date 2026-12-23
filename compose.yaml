@@ -1,20 +1,26 @@
 name: trip-memories
 
 x-app-environment: &app-environment
-  APP_ENV: development
+  APP_ENV: ${APP_ENV:-development}
   DEMO_MODE: "false"
+  OPEN_ACCESS: ${OPEN_ACCESS:-true}
+  RECOGNITION_MODE: ${RECOGNITION_MODE:-direct}
+  SOURCE_FOLDER_ID: ${SOURCE_FOLDER_ID:-}
+  TRIP_TITLE: ${TRIP_TITLE:-Trip Memories}
+  TRIP_BIOMETRIC_CONSENT_CONFIRMED: ${TRIP_BIOMETRIC_CONSENT_CONFIRMED:-false}
   DATABASE_URL: postgresql+psycopg://trip_backend@db:5432/${POSTGRES_DB:-trip}
   PGPASSWORD: ${APP_DATABASE_PASSWORD:-not-configured}
   REDIS_URL: redis://redis:6379/0
   TRIP_ACCESS_CODE_HASH: ${TRIP_ACCESS_CODE_HASH:-}
   ARTIFACT_ENCRYPTION_KEY: ${ARTIFACT_ENCRYPTION_KEY:-}
   ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
-  COOKIE_SECURE: "false"
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
   SESSION_TTL_MINUTES: ${SESSION_TTL_MINUTES:-60}
   ARTIFACT_BACKEND: local
   ARTIFACT_DIR: /data/artifacts
   WORK_DIR: /work
   DRIVE_CREDENTIALS_JSON: ${DRIVE_CREDENTIALS_JSON:-}
+  DRIVE_ACCESS_MODE: ${DRIVE_ACCESS_MODE:-private}
   MODEL_MANIFEST: /models/manifest.json
   MODEL_BACKEND: ${MODEL_BACKEND:-sface}
   MODEL_LICENSE_ACCEPTED: ${MODEL_LICENSE_ACCEPTED:-false}
@@ -23,6 +29,7 @@ x-app-environment: &app-environment
   SIMILARITY_THRESHOLD: ${SIMILARITY_THRESHOLD:-}
   IDENTITY_MARGIN: ${IDENTITY_MARGIN:-0.05}
   VIDEO_FPS: ${VIDEO_FPS:-2}
+  MEDIA_WORKER_CONCURRENCY: ${MEDIA_WORKER_CONCURRENCY:-1}
   MAX_ORIGINAL_BYTES: ${MAX_ORIGINAL_BYTES:-2000000000}
   MAX_EXPORT_BYTES: ${MAX_EXPORT_BYTES:-4000000000}
   MAX_VIDEO_SECONDS: ${MAX_VIDEO_SECONDS:-7200}
@@ -129,7 +136,7 @@ services:
       context: ./apps/web
       args:
         BACKEND_URL: http://api:8002
-    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
+    ports: ["${WEB_BIND_HOST:-127.0.0.1}:${WEB_PORT:-3000}:3000"]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

@@ -43,7 +43,7 @@ def invalidate_media(db, media_id):
     db.execute(update(Artifact).where(Artifact.media_id == media_id).values(expires_at=now()))
 
 
-def schedule_indexes(db, version: str, kinds=("photo", "video"), force=False):
+def schedule_indexes(db, version: str, kinds=("photo", "video"), force=False, missing_only=False):
     from app.jobs import enqueue
 
     trip = db.get(Trip, True)
@@ -65,7 +65,19 @@ def schedule_indexes(db, version: str, kinds=("photo", "video"), force=False):
         )
     )
     count = 0
-    for media in db.scalars(select(Media).where(Media.deleted_at.is_(None), Media.kind.in_(kinds))):
+    candidates = select(Media).where(Media.deleted_at.is_(None), Media.kind.in_(kinds))
+    if missing_only:
+        candidates = candidates.where(
+            ~select(Job.id)
+            .where(
+                Job.kind == "index",
+                Job.media_id == Media.id,
+                Job.source_version == Media.drive_version,
+                Job.pipeline_version == f"{version}:e{trip.consent_epoch}",
+            )
+            .exists()
+        )
+    for media in db.scalars(candidates.order_by(Media.kind, Media.created_at)):
         if (
             not force
             and media.indexed_version == media.drive_version
@@ -75,7 +87,7 @@ def schedule_indexes(db, version: str, kinds=("photo", "video"), force=False):
             continue
         pipeline = f"{version}:e{trip.consent_epoch}"
         key = f"index:{media.id}:{media.drive_version}:{pipeline}"
-        enqueue(
+        job = enqueue(
             db,
             "index",
             key,
@@ -89,13 +101,63 @@ def schedule_indexes(db, version: str, kinds=("photo", "video"), force=False):
             source=media.drive_version,
             pipeline=pipeline,
         )
-        media.status = "pending"
+        if job.status == "failed" and not force:
+            continue
+        if force and job.status in {"failed", "succeeded"}:
+            job.status, job.attempts = "pending", 0
+            job.available_at, job.dispatched_at = now(), None
+        if job.status == "pending":
+            media.status = "pending"
         count += 1
     return count
 
 
+def withdraw_album(db):
+    """Withdraw group processing permission; unnamed features cannot be isolated by slot."""
+    trip = db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
+    if not trip:
+        raise ProductError("trip_setup", "The trip is not initialized.")
+    trip.consent_epoch += 1
+    trip.album_revoked_at = now()
+    invalidate_sessions(db)
+    for table in (FaceDetection, ParticipantReference, Appearance, ParticipantMedia):
+        db.execute(delete(table))
+    db.execute(
+        update(Participant).values(
+            centroid=None,
+            model_version=None,
+            enrollment_job_id=None,
+            enrollment_status="withdrawn",
+            revoked_at=now(),
+        )
+    )
+    db.execute(update(Artifact).where(Artifact.kind == "reference").values(expires_at=now()))
+    db.execute(
+        update(Job)
+        .where(Job.kind.in_(["index", "enroll"]), Job.status.in_(["pending", "running"]))
+        .values(
+            status="failed",
+            lease_token=None,
+            lease_until=None,
+            last_error_code="consent_withdrawn",
+            error_message="Album processing consent was withdrawn.",
+        )
+    )
+    db.add(
+        ConsentRecord(
+            action="withdrawn", notice_version=trip.album_consent_version or "album-direct-v1"
+        )
+    )
+    db.add(AuditEvent(action="album_consent_withdrawn"))
+    db.commit()
+
+
 def withdraw(db, slot: int, remove: bool = False):
+    from app.config import get_settings
     from app.services.faces import pipeline_version
+
+    if get_settings().recognition_mode == "direct":
+        return withdraw_album(db)
 
     trip = db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
     participant = db.scalar(select(Participant).where(Participant.slot == slot).with_for_update())

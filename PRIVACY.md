@@ -1,5 +1,21 @@
 # Trip Memories privacy and consent
 
+## Default direct-search notice: album-direct-v1
+
+Default visitors need no account, code, enrollment or approval. Each visitor explicitly consents before uploading one selfie. The selfie is encrypted temporarily, retired after completion/failure and expires by default after 30 minutes; its query vector is used in memory and never saved. Session-owned searches/results/exports expire after one hour by default. Deleting the session immediately removes its authorization, and the independent reconciler removes temporary artifact bytes. Previously downloaded files cannot be recalled.
+
+Before source processing, the operator must obtain informed permission from everyone whose face will be indexed, including bystanders, and explicitly attest it with `TRIP_BIOMETRIC_CONSENT_CONFIRMED=true`. This records a group processing attestation, not fabricated individual enrollments. The album stores **unnamed face embeddings for all clear detected faces**, with source boxes/model versions and sampled video timestamps. Direct mode does not discard every face outside eight enrolled identities; no such identities are needed. No raw face crops are retained. Original photographs/videos and whole-image previews can include other people.
+
+In direct mode, withdrawing album processing permission conservatively purges **the whole unnamed index** and invalidates sessions/exports, since an unnamed vector cannot reliably be assigned to a numbered slot. A restart never renews revoked consent. The private `revoke SLOT` maintenance command handles this purge; visitors never need administrator approval to search. Set `PRIVACY_CONTACT` to a real withdrawal/deletion contact. Source originals and already downloaded copies are separate from biometric records and are not deleted by biometric withdrawal.
+
+The open site is accessible to anyone, and face matching is discovery, not identity authentication. Possession of another person's portrait can allow searching for that person; consent is not proof of identity. Session ownership isolates browser results but cannot prevent this use of an open face-search service.
+
+With `DRIVE_ACCESS_MODE=public_link`, the operator has already shared Drive originals with anyone holding their link. Those originals are publicly accessible outside this application. The privacy dialog discloses this; it must not be described as a private original source. Private credentialed Drive access remains optional. Selfies, database vectors and generated exports remain server/session protected in either source mode. No credentials belong in browser code, logs, source archives or Git.
+
+See [the current visitor/startup guide](docs/direct-flow.md). The remaining enrollment-specific notice below applies **only to legacy enrolled mode** (`RECOGNITION_MODE=enrolled`, `OPEN_ACCESS=false`).
+
+## Legacy enrollment notice
+
 Notice version: **enrollment-v1** (enrollment). Per-search consent version: **biometric-search-v2**.
 
 Trip Memories is a private album for eight friends from one trip. Facial recognition is used only to find enrolled, consenting participants in the private trip photographs and videos. The shared trip code admits invited group visitors; a selfie personalizes discovery and is **not identity proof** or a separate account login.

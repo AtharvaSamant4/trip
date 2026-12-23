@@ -16,7 +16,12 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
-    broker_transport_options={"visibility_timeout": 21600},
+    broker_connection_timeout=2,
+    broker_transport_options={
+        "visibility_timeout": 21600,
+        "socket_connect_timeout": 2,
+        "socket_timeout": 2,
+    },
     task_time_limit=18000,
     beat_schedule={
         "expire-sessions": {"task": "sessions.cleanup", "schedule": 60.0},

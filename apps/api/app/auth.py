@@ -30,7 +30,7 @@ def visitor(request: Request, db: Db) -> AccessSession:
         )
     )
     if not row:
-        raise HTTPException(401, "Your session expired. Enter the trip code again.")
+        raise HTTPException(401, "Your session expired. Start a new search.")
     return row
 
 
@@ -72,6 +72,10 @@ def unlock(code, request, response: Response, db, redis):
     previous = db.scalar(select(AccessSession).where(AccessSession.token_hash == old_hash))
     if previous:
         forget(db, previous)
+    return start_session(response, db)
+
+
+def start_session(response, db):
     token = secrets.token_urlsafe(32)
     settings = get_settings()
     expires = now() + timedelta(minutes=settings.session_ttl_minutes)

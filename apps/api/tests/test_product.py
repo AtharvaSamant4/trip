@@ -34,6 +34,7 @@ from app.main import create_app, get_redis
 
 @pytest.fixture
 def product(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.jobs.notify", lambda *args: None)
     monkeypatch.setenv("DEMO_MODE", "false")
     monkeypatch.setenv("TRIP_ACCESS_CODE_HASH", PasswordHasher().hash("production-test-trip-code"))
     monkeypatch.setenv("ARTIFACT_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -103,6 +104,207 @@ def png():
     output = io.BytesIO()
     Image.new("RGB", (64, 64), "green").save(output, format="PNG")
     return output.getvalue()
+
+
+@pytest.fixture
+def direct_product(product, monkeypatch):
+    from app import api as routes
+    from app import direct_search
+    from app.db import FaceDetection
+    from app.services.faces import Face
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "recognition_mode", "direct")
+    monkeypatch.setattr(settings, "open_access", True)
+    monkeypatch.setattr(settings, "similarity_threshold", None)
+    monkeypatch.setattr(routes, "pipeline_version", lambda: "direct-fixture")
+    monkeypatch.setattr(routes, "search_threshold", lambda: 0.5)
+    monkeypatch.setattr(direct_search, "pipeline_version", lambda: "direct-fixture")
+    monkeypatch.setattr(direct_search, "search_threshold", lambda: 0.5)
+    vector = [1.0] + [0.0] * 511
+    other = [0.0, 1.0] + [0.0] * 510
+    model = SimpleNamespace(
+        version="direct-model", detect=lambda *a, **k: [Face(vector, [0, 0, 64, 64], 1)]
+    )
+    monkeypatch.setattr(direct_search, "engine", lambda: model)
+    with product.factory() as db:
+        trip = db.get(Trip, True)
+        trip.album_consented_at = now()
+        for name, kind, embeddings, stamps in (
+            ("group", "photo", [vector, other], [None, None]),
+            ("unrelated", "photo", [other], [None]),
+            ("appearance", "video", [vector] * 3, [0, 500, 5000]),
+        ):
+            media = Media(
+                id=uuid.uuid4(),
+                drive_file_id=name,
+                filename=name,
+                mime_type="image/png" if kind == "photo" else "video/mp4",
+                kind=kind,
+                drive_version="1",
+                indexed_version="1",
+                indexed_epoch=0,
+                indexed_model="direct-fixture",
+                status="ready",
+                duration_seconds=10 if kind == "video" else None,
+            )
+            db.add(media)
+            db.flush()
+            for embedding, stamp in zip(embeddings, stamps, strict=True):
+                db.add(
+                    FaceDetection(
+                        media_id=media.id,
+                        participant_id=None,
+                        embedding=embedding,
+                        model_version=model.version,
+                        timestamp_ms=stamp,
+                        box=[0, 0, 64, 64],
+                        detection_score=1,
+                    )
+                )
+        db.commit()
+    return product
+
+
+def submit_direct(product):
+    assert product.client.post("/api/v1/session").status_code == 201
+    response = product.client.post(
+        "/api/v1/searches",
+        data={"consent": "true"},
+        files={"references": ("selfie.png", png(), "image/png")},
+    )
+    assert response.status_code == 202, response.text
+    from app.jobs import run
+
+    identity = response.json()["id"]
+    with product.factory() as db:
+        job_id = db.scalar(select(Job.id).where(Job.dedup_key == f"search:{identity}"))
+    run(str(job_id))
+    return identity
+
+
+def test_direct_single_selfie_group_video_isolation_and_delete(direct_product):
+    p = direct_product
+    identity = submit_direct(p)
+    result = p.client.get(f"/api/v1/searches/{identity}").json()
+    assert result["status"] == "ready", result
+    assert result["photos"] == 1 and result["videos"] == 1
+    assert result["album_complete"] is False and result["indexed_media_count"] == 3
+    assert {row["filename"] for row in result["items"]} == {"group", "appearance"}
+    assert next(row for row in result["items"] if row["kind"] == "video")["timestamps"] == [0, 5000]
+    with TestClient(p.app, headers={"origin": "http://localhost:3000"}) as other:
+        assert other.post("/api/v1/session").status_code == 201
+        assert other.get(f"/api/v1/searches/{identity}").status_code == 404
+        assert other.get(result["items"][0]["download_url"]).status_code == 404
+    assert p.client.delete("/api/v1/session").status_code == 204
+    assert p.client.get(f"/api/v1/searches/{identity}").status_code == 401
+    from app.jobs import cleanup_artifacts
+
+    cleanup_artifacts()
+    with p.factory() as db:
+        assert db.scalar(select(Search)) is None
+        assert db.scalar(select(Artifact).where(Artifact.kind == "reference")) is None
+
+
+def test_direct_replaced_source_cannot_receive_a_stale_match(direct_product, monkeypatch):
+    from app.jobs import Context
+
+    original = Context.fence
+    calls = 0
+
+    def replacement(ctx, db, epoch=None):
+        nonlocal calls
+        trip = original(ctx, db, epoch)
+        calls += 1
+        if calls == 2:
+            media = db.scalar(select(Media).where(Media.drive_file_id == "group"))
+            media.drive_version = media.indexed_version = "replaced"
+            db.flush()
+        return trip
+
+    monkeypatch.setattr(Context, "fence", replacement)
+    identity = submit_direct(direct_product)
+    result = direct_product.client.get(f"/api/v1/searches/{identity}").json()
+    assert result["status"] == "ready"
+    assert result["photos"] == 0 and result["videos"] == 1
+
+
+def test_dispatch_bounds_import_backlog_without_starving_searches(product, monkeypatch):
+    from app.jobs import dispatch, enqueue
+    from app.worker import execute_job
+
+    monkeypatch.setattr(get_settings(), "media_worker_concurrency", 1)
+    sent = []
+    monkeypatch.setattr(
+        execute_job, "apply_async", lambda args, queue: sent.append((args[0], queue))
+    )
+    with product.factory() as db:
+        for index in range(60):
+            enqueue(db, "index", f"backlog-{index}", {})
+        search = enqueue(db, "search", "new-interactive", {})
+        db.commit()
+        search_id = str(search.id)
+    dispatch()
+    assert (search_id, "interactive") in sent
+    assert len([item for item in sent if item[1] == "media"]) == 3
+    dispatch()
+    assert len(sent) == 4  # A second cycle must not fill the rest of Redis.
+
+
+def test_direct_consent_and_single_selfie_required(direct_product):
+    p = direct_product
+    p.client.post("/api/v1/session")
+    assert p.client.get("/api/v1/session").json()["search_setup_message"] is None
+    for consent, files in (("false", 1), ("true", 2)):
+        response = p.client.post(
+            "/api/v1/searches",
+            data={"consent": consent},
+            files=[("references", ("selfie.png", png(), "image/png")) for _ in range(files)],
+        )
+        assert response.status_code == 422
+    assert (
+        p.client.post("/api/v1/session", headers={"origin": "https://evil.example"}).status_code
+        == 403
+    )
+
+
+def test_direct_withdrawal_purges_unnamed_index_and_fences_worker(direct_product, monkeypatch):
+    from app.db import FaceDetection
+    from app.errors import LeaseLost, ProductError
+    from app.jobs import Context, claim, enqueue
+    from app.privacy import withdraw
+
+    p = direct_product
+    with p.factory() as db:
+        db.add(Participant(slot=1, display_name="Fixture"))
+        job = enqueue(db, "index", "withdraw-race", {})
+        db.commit()
+        identity = job.id
+    token = claim(identity)
+    ctx = Context(identity, token)
+    with p.factory() as db:
+        ctx.fence(db, 0)
+        db.commit()
+    with p.factory() as db:
+        withdraw(db, 1)
+    with p.factory() as db:
+        assert db.scalar(select(FaceDetection)) is None
+        assert db.get(Trip, True).album_revoked_at
+        with pytest.raises((ProductError, LeaseLost)):
+            ctx.fence(db, 0)
+    monkeypatch.setattr(get_settings(), "source_folder_id", "fixture-source")
+    monkeypatch.setattr(get_settings(), "trip_biometric_consent_confirmed", True)
+    with p.factory() as db:
+        trip = db.get(Trip, True)
+        trip.drive_folder_id = "fixture-source"
+        db.commit()
+    from app.bootstrap import bootstrap
+
+    bootstrap()
+    with p.factory() as db:
+        assert db.get(Trip, True).album_revoked_at
+        assert db.scalar(select(FaceDetection)) is None
+        assert not list(db.scalars(select(Job).where(Job.kind == "index", Job.status == "pending")))
 
 
 def ready_search(product):
@@ -621,13 +823,14 @@ def test_drive_checkpoint_serialization_change_delete_and_restore(product, monke
 
 
 @pytest.mark.real_model
+@pytest.mark.parametrize("recognition_mode", ["enrolled", "direct"])
 @pytest.mark.parametrize("container,mime", [("mp4", "video/mp4"), ("mov", "video/quicktime")])
 @pytest.mark.skipif(
     not __import__("os").environ.get("TEST_MODEL_MANIFEST"),
     reason="Install licensed models and set TEST_MODEL_MANIFEST for real pipeline execution.",
 )
 def test_complete_real_pipeline_with_controlled_drive_transport(
-    product, monkeypatch, container, mime
+    product, monkeypatch, container, mime, recognition_mode
 ):
     """Real models/FFmpeg/storage/jobs/API; remote Drive transport is controlled, not claimed as live."""
     import contextlib
@@ -645,6 +848,10 @@ def test_complete_real_pipeline_with_controlled_drive_transport(
     from app.services.storage import stage
 
     monkeypatch.setenv("MODEL_MANIFEST", os.environ["TEST_MODEL_MANIFEST"])
+    monkeypatch.setattr(get_settings(), "recognition_mode", recognition_mode)
+    monkeypatch.setattr(get_settings(), "open_access", recognition_mode == "direct")
+    monkeypatch.setenv("RECOGNITION_MODE", recognition_mode)
+    monkeypatch.setenv("OPEN_ACCESS", "true" if recognition_mode == "direct" else "false")
     get_settings.cache_clear()
     engine.cache_clear()
     original = Path(__file__).parent / "fixtures" / "synthetic-pair.png"
@@ -662,7 +869,15 @@ def test_complete_real_pipeline_with_controlled_drive_transport(
         output = io.BytesIO()
         image.save(output, format="JPEG", quality=95)
         reference_bytes.append(output.getvalue())
-    for slot, data in enumerate(reference_bytes, 1):
+    if recognition_mode == "direct":
+        get_settings().similarity_threshold = None
+        with product.factory() as db:
+            db.get(Trip, True).album_consented_at = now()
+            db.add_all(
+                Participant(slot=slot, display_name=f"Fixture {slot}") for slot in range(1, 9)
+            )
+            db.commit()
+    for slot, data in enumerate(reference_bytes if recognition_mode == "enrolled" else [], 1):
         with product.factory() as db:
             participant = Participant(
                 id=uuid.uuid4(),
@@ -802,8 +1017,12 @@ def test_complete_real_pipeline_with_controlled_drive_transport(
             assert db.get(Job, identity).status == "succeeded", db.get(Job, identity).error_message
     with product.factory() as db:
         assert len(list(db.scalars(select(Media)))) == 2
-        assert len(list(db.scalars(select(ParticipantMedia)))) == 4
-        assert len(list(db.scalars(select(Appearance)))) == 2
+        assert len(list(db.scalars(select(ParticipantMedia)))) == (
+            4 if recognition_mode == "enrolled" else 0
+        )
+        assert len(list(db.scalars(select(Appearance)))) == (
+            2 if recognition_mode == "enrolled" else 0
+        )
         assert len(list(db.scalars(select(FaceDetection)))) >= 6
         # A second complete sync must not duplicate media or indexing jobs.
         second = enqueue(db, "sync", "sync-fixture-again", {})
@@ -812,7 +1031,11 @@ def test_complete_real_pipeline_with_controlled_drive_transport(
     run(str(second_id))
     with product.factory() as db:
         assert len(list(db.scalars(select(Job.id).where(Job.kind == "index")))) == len(index_ids)
-    unlock(product.client)
+    if recognition_mode == "direct":
+        assert product.client.post("/api/v1/session").status_code == 201
+        assert product.client.get("/api/v1/session").json()["search_setup_message"] is None
+    else:
+        unlock(product.client)
     response = product.client.post(
         "/api/v1/searches",
         data={"consent": "true"},
@@ -866,7 +1089,9 @@ def test_complete_real_pipeline_with_controlled_drive_transport(
     assert product.client.get(f"/api/v1/searches/{search_id}").status_code == 401
     with product.factory() as db:
         assert db.scalar(select(SearchResult)) is None
-        assert len(list(db.scalars(select(ParticipantReference)))) == 3
+        assert len(list(db.scalars(select(ParticipantReference)))) == (
+            3 if recognition_mode == "enrolled" else 0
+        )
         withdraw(db, 2, remove=True)
     with product.factory() as db:
         assert db.scalar(select(ParticipantReference)) is None
