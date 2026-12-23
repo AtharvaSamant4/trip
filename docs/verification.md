@@ -1,6 +1,35 @@
 # Product verification â€” 23 December 2026
 
-This report records the current audit on the Windows workspace and Docker Desktop's Linux engine. The extraction had no Git metadata; local baseline commit `afd874b` preserves it. The implementation was extended in place. Earlier Cloud results are historical and were not treated as proof.
+## Open, one-selfie flow follow-up
+
+The default application now creates anonymous sessions automatically and compares one consented selfie directly with the unnamed, prepared album index. No visitor code, enrollment, reference collection or administrator review is required. Code commit: `15347f9`. The previous enrolled mode remains an explicit compatibility option. Current startup instructions are in [direct-flow.md](direct-flow.md).
+
+| Check | Actual follow-up result |
+| --- | --- |
+| Frozen Python installation | Passed; fresh API image virtualenv installed 69 runtime packages with `uv sync --frozen --no-dev` |
+| Fresh frontend installation | Passed `npm ci --no-audit` (53 installed packages); an earlier fresh `npm ci --ignore-scripts` audit reported 0 vulnerabilities |
+| Full backend suite with real PostgreSQL/pgvector, restricted role, Redis/Celery, licensed YuNet/SFace and FFmpeg | **50 passed, 3 skipped**, 431.48 seconds, before the final decoder-safety addition |
+| Final-source focused checks after decoder restrictions and group-withdrawal/restart changes | **10 passed, 44 deselected**, 73.25 seconds; direct matching, group/video hits, isolation, source-replacement publication race, consent/withdrawal/restart fencing, bounded queue dispatch, real MP4/MOV pipelines in both modes, and external-playlist rejection. These overlap the full suite and are not additive independent tests |
+| Desktop/mobile Chromium | **14 passed**, 2.0 minutes, including automatic sessions, one-selfie consent, persistent partial-result labeling, photo/video viewer/seek, selected ZIP, failures and deletion |
+| TypeScript, Ruff, formatting and Git whitespace | Passed; final explanatory copy change also typechecked and built |
+| Complete Docker builds and Compose startup | Passed final API and frontend image builds and complete `compose up -d --wait --wait-timeout 600`; six long-running services healthy; migration service exited successfully |
+| Actual PostgreSQL migrations/permissions | Migrations 001–005 and `database/verify.sql` passed on the populated trip database; review table absent; unnamed face column nullable; restricted role/RLS retained |
+| Worker/reconciler recovery | Stopped only this application's worker/reconciler, removed 5,784 stale broker messages, retained the PostgreSQL ledger and restarted. Pending work was redispatched and real indexing continued; queues are now bounded per pool |
+| Actual public Google Drive source | Recursive metadata import and original downloads exercised without credentials, including nested folders and pages over 50 entries. Initial scan/indexing still in progress; no claim that the full album is ready |
+| Actual Drive-backed photo journey | Same-source positive reference produced real matches through HTTP/Next proxy + PostgreSQL + Celery; JPEG preview, original 206 range, unchanged individual download, asynchronous ZIP byte equality, cross-session 404 and post-deletion 401 passed |
+| Actual browser against running app | Phone viewport, automatic anonymous session, consent checkbox, one-image upload, real matching gallery, decoded actual photo viewer and deletion passed; **5.28 seconds** from submit to gallery in an independent run. A run alongside several other queries took 12.40 seconds |
+| Measured final warm HTTP search latency | **2.05 s, 3.33 s, 1.14 s**, with 172 ready files at measurement. An earlier cold query before the queue fix took 28.64 s. These are local measurements, not a full-album or concurrency latency guarantee |
+| Actual source videos | Five small real Drive videos processed successfully; four needed playback copies. None produced qualifying face observations, so no live positive video-recognition result is claimed for these samples. Positive video matches/timestamps/clips and ZIPs were exercised with fictional faces, real models/FFmpeg and controlled Drive transport |
+
+The positive live reference was derived temporarily from a consented source photograph to verify routing/index consistency. It was not an independently captured visitor selfie and does not establish recognition accuracy for the eight friends. No synthetic gallery result was inserted into the production album. Real source video samples without qualifying faces were not replaced with fabricated positives. Temporary local check portraits are excluded from source archives and removed after verification.
+
+The three skips are separately licensed ArcFace weights, credentialed private Drive integration and private Supabase Storage integration. Public anonymous Drive was exercised independently; it does not validate private credentials or Supabase. Native iOS Safari/physical Android camera checks, independently captured selfie accuracy, full album preparation and internet deployment remain unverified. The running app has an honest partial-preparation banner and preserves the search-time ready-file count/completeness even after indexing progresses.
+
+Local web: **http://localhost:3300**; same-network phone URL: **http://192.168.0.113:3300**; API readiness: **http://localhost:8302/health/ready**. LAN binding is enabled only for web; database, Redis and API remain loopback-bound. Physical phone reachability/firewall configuration has not been certified. The source folder was already shared publicly by its owner; the application did not change sharing. No cloud deployment was performed.
+
+## Earlier enrolled-mode audit (historical results)
+
+This earlier report records the Windows workspace audit and Docker Desktop's Linux engine. The extraction had no Git metadata; local baseline commit `afd874b` preserves it. The implementation was extended in place. Earlier Cloud results were historical and were not treated as proof.
 
 | Check | Actual current result |
 | --- | --- |
