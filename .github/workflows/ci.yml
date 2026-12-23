@@ -1,0 +1,95 @@
+name: Verify product
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: trip
+          POSTGRES_PASSWORD: isolated-ci-owner-password
+          POSTGRES_DB: trip_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U trip -d trip_test" --health-interval 5s --health-timeout 3s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      MIGRATION_DATABASE_URL: postgresql://trip:isolated-ci-owner-password@localhost:5432/trip_test
+      MIGRATION_DIRECTORY: ../../database/migrations
+      APP_DATABASE_PASSWORD: isolated-ci-backend-password
+      TEST_PRODUCT_DATABASE_URL: postgresql+psycopg://trip_backend:isolated-ci-backend-password@localhost:5432/trip_test
+      TEST_POSTGRES_OWNER_URL: postgresql://trip:isolated-ci-owner-password@localhost:5432/trip_test
+      TEST_REDIS_URL: redis://localhost:6379/15
+      TEST_MODEL_MANIFEST: /tmp/trip-models/manifest.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.9"
+      - run: uv sync --frozen
+        working-directory: apps/api
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: uv run python -m app.cli local-bootstrap
+        working-directory: apps/api
+      - name: Install license-reviewed YuNet and SFace for actual inference tests
+        run: uv run python -m app.cli models --directory /tmp/trip-models --backend sface --accept-license
+        working-directory: apps/api
+      - run: uv run ruff check app tests && uv run ruff format --check app tests && uv run pytest -q
+        working-directory: apps/api
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+        working-directory: apps/web
+      - run: npm run build && npm run typecheck
+        working-directory: apps/web
+      - run: npx playwright install --with-deps chromium
+        working-directory: apps/web
+      - run: npm test
+        working-directory: apps/web
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.9"
+      - run: uv sync --frozen
+        working-directory: apps/api
+      - name: Generate disposable CI configuration
+        run: |
+          apps/api/.venv/bin/python - <<'PY'
+          import pathlib, secrets
+          from argon2 import PasswordHasher
+          from cryptography.fernet import Fernet
+          values = {
+              'POSTGRES_USER': 'trip', 'POSTGRES_DB': 'trip',
+              'POSTGRES_PASSWORD': secrets.token_hex(24),
+              'APP_DATABASE_PASSWORD': secrets.token_hex(24),
+              'TRIP_ACCESS_CODE_HASH': PasswordHasher().hash(secrets.token_urlsafe(24)),
+              'ARTIFACT_ENCRYPTION_KEY': Fernet.generate_key().decode(),
+              'MODEL_BACKEND': 'sface', 'MODEL_LICENSE_ACCEPTED': 'true',
+              'SIMILARITY_THRESHOLD': '0.5',
+          }
+          pathlib.Path('.env').write_text(''.join(f"{k}=\u0027{v}\u0027\n" for k,v in values.items()))
+          pathlib.Path('.env').chmod(0o600)
+          PY
+      - run: docker compose up --build --wait --wait-timeout 600
+      - run: |
+          curl --fail http://localhost:8002/health/ready
+          curl --fail --silent --output /dev/null http://localhost:3000
+          docker compose exec -T db psql -U trip -d trip -v ON_ERROR_STOP=1 -f - < database/verify.sql
+      - if: failure()
+        run: docker compose logs --tail=100
+      - if: always()
+        run: docker compose down -v

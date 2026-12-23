@@ -1,0 +1,63 @@
+# Implemented architecture
+
+Trip Memories is one private trip with exactly eight participant slots and temporary code-authorized visitor sessions. There are no tenants or permanent visitor accounts.
+
+```mermaid
+flowchart LR
+    Friend[Phone or desktop] --> Web[Next.js / Vercel]
+    Web -->|same-origin rewrite or same-site API domain| API[FastAPI / Render]
+    API --> PG[Supabase PostgreSQL + pgvector]
+    API --> Store[Private Supabase Storage artifacts]
+    API --> Drive[Private Google Drive originals]
+    Scheduler[Independent reconciler] --> PG
+    Scheduler --> Redis[Redis / Celery job IDs]
+    Scheduler --> Store
+    Redis --> Interactive[Interactive queue pool]
+    Redis --> Media[Media queue pool]
+    Redis --> Exports[Export queue pool]
+    Interactive --> PG
+    Media --> PG
+    Exports --> PG
+    Media --> Drive
+    Exports --> Drive
+```
+
+The three queue pools are supervised within one background-worker deployment using the same application image, not separate application microservices. They keep long videos, exports and short selfie/enrollment jobs from blocking one another. A lightweight reconciler dispatches pending jobs, expires sessions and deletes artifacts independently of those CPU-heavy queues. `app.runtime beat` retains the service name for compatibility but starts this reconciler, not a second Celery Beat scheduler.
+
+## Boundaries
+
+- `api.py` / `auth.py`: authorization, upload validation/staging, durable job creation, persisted result/history metadata and protected delivery. HTTP requests never run face recognition or video indexing.
+- `services/faces.py`: real offline CPU inference, model-manifest validation, detection/alignment, normalized embeddings and consent-scoped matching. ArcFace ONNX and SFace are separate real adapters; restricted weights are not bundled.
+- `services/drive.py`: read-only service-account/authorized-user credentials, folder pages, metadata and streamed/ranged original bytes. No Drive credential or unrestricted Drive link reaches the browser.
+- `processing.py`: enrollment, checkpointed Drive sync, photo/video indexing, search, ZIP and clip handlers. Only matches to active, model-compatible participant references persist.
+- `jobs.py`: durable idempotent job ledger, atomic claim, lease/fencing, heartbeat, retry/backoff and reconciliation. Redis holds job IDs only; PostgreSQL remains authoritative if Redis or workers restart.
+- `privacy.py`: consent withdrawal/deletion, transactionally invalidated sessions/results, derivative cleanup eligibility and reindexing.
+- `storage.py`: private local shared development volume or production Supabase bucket, encrypted short-lived references, bounded byte/file streaming and object cleanup. Render services do not share a filesystem.
+- `runtime.py`, `scheduler.py`, `maintenance.py`: service startup, pool supervision, independent reconciliation and private scratch cleanup.
+
+## Data and role strategy
+
+Migrations are explicit forward SQL, recorded in `schema_migrations` under an owner/migration connection. Existing Milestone 1 data is extended safely; synthetic sessions are invalidated. The application ORM describes active production tables. SQLite is confined to lightweight regression/unit tests.
+
+The `trip_app` group is non-login, non-superuser and has no RLS bypass or schema-create rights. Dedicated backend logins inherit that group. Every application table has explicit server policies and DML grants; the migration ledger grants read only. Supabase anon/authenticated roles have no application-table access. RLS separates server access from browser/database APIs; FastAPI's session-owned search/result joins enforce visitor isolation. The browser receives no database key.
+
+Participants have versioned consent records, multiple model-versioned reference vectors, a normalized centroid and eight unique numbered slots. Media is unique by Drive file ID, with source/model/index epochs. Face detections and appearances belong only to consenting enrolled participants. A unique participant/media match returns a whole original once even when several faces match. A unique search/media result preserves session-owned history. Exact reference comparison is appropriate for at most forty vectors; a speculative approximate pgvector index would add no value here. B-tree/FK indexes support media/result/appearance/job access.
+
+## Jobs and crash recovery
+
+1. Create a unique PostgreSQL job in the same transaction as its owning search/export/source metadata.
+2. A reconciler marks dispatch time then publishes its ID to the correct queue. Stale pending dispatches are republished after broker loss.
+3. A worker atomically claims a token and lease. A heartbeat renews it while network/CPU work runs outside a long database transaction.
+4. Periodic checks stop work when the session, source or consent changes. Final writes take the trip/consent lock and verify the current lease token, epoch and source version.
+5. Accepted video detections are staged in bounded database batches; unmatched embeddings are discarded. Final index publication replaces prior rows transactionally. Stale batches are cleaned by their own token.
+6. Retryable provider errors use bounded exponential backoff. Expired leases recover; exhausted/terminal jobs expose stable safe errors. Enrollment/search references expire and must be resubmitted after terminal failure.
+
+Consent withdrawal takes the same lock as publication, removes biometric rows, invalidates all visitor sessions/results and makes their artifacts deletion-eligible. A stale worker therefore cannot publish after withdrawal. Filesystem cleanup uses job/token ownership and excludes active leases. Independent cleanup continues while media jobs run.
+
+## Media and storage
+
+Drive files remain unmodified. Recursive sync checkpoints every page and detects complete-scan removals. File versions and pipeline/consent epochs prevent duplicate unchanged indexing. Protected original streams support byte ranges and recheck session validity during long delivery. ZIP creation writes chunks directly into a bounded disk archive; archives then stream from private storage after ownership/expiry checks. Unsafe path components and duplicate archive names are prevented.
+
+FFmpeg samples normalized presentation time (default 2 fps, including variable-rate and rotation metadata); OpenCV/real face inference handles sampled images. Each accepted sampled face is persisted, and nearby observations merge into displayed intervals. Timestamp clicks seek the original or its compatible playback copy. Optional clips re-encode bounded padded intervals without replacing originals. HEIC/AVIF images are decoded server-side; original bytes remain downloadable even if a browser cannot render their format.
+
+Reference staging and generated artifacts survive service restarts through private shared storage. Raw reference uploads are encrypted with the server-only staging key. Scratch originals/frames are temporary and recoverable from Drive. Model caches can be rebuilt only from explicitly accepted, verified sources. See PRIVACY.md for retention and backup caveats.

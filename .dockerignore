@@ -1,0 +1,17 @@
+.git
+.env*
+**/.env*
+**/node_modules
+**/.venv
+**/.next
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/tests
+.local-validation
+.secrets
+.local-secrets
+models
+data
+**/*.onnx
+**/*.partial

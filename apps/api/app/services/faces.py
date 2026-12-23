@@ -1,0 +1,208 @@
+"""Real local CPU inference. Never downloads weights implicitly."""
+
+import hashlib
+import json
+import threading
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from app.config import get_settings
+from app.errors import ProductError
+
+
+def unit(vector) -> np.ndarray:
+    result = np.asarray(vector, dtype=np.float32).reshape(-1)
+    length = float(np.linalg.norm(result))
+    if not np.isfinite(result).all() or length < 1e-8:
+        raise ProductError("invalid_embedding", "The face could not be represented reliably.")
+    return result / length
+
+
+def padded(vector) -> list[float]:
+    value = unit(vector)
+    if value.size not in (128, 512):
+        raise ProductError(
+            "model_dimension", "The configured model has an unsupported output shape."
+        )
+    # Zero-padding SFace's 128 dimensions preserves exact cosine in the existing 512-D schema.
+    return np.pad(value, (0, 512 - value.size)).tolist()
+
+
+def manifest(path: Path, verify: bool = False) -> tuple[dict, str]:
+    try:
+        content = path.read_bytes()
+        data = json.loads(content)
+        if (
+            data["backend"] not in {"arcface", "sface"}
+            or data.get("license_acknowledged") is not True
+        ):
+            raise ValueError()
+        for key in ("detector", "recognizer"):
+            model = (path.parent / data[key]["file"]).resolve()
+            if model.parent != path.parent.resolve() or not model.is_file():
+                raise ValueError()
+            if verify and hashlib.sha256(model.read_bytes()).hexdigest() != data[key]["sha256"]:
+                raise ValueError()
+        return data, hashlib.sha256(content).hexdigest()[:24]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ProductError(
+            "model_setup", "Install and verify the licensed recognition models first."
+        ) from None
+
+
+def pipeline_version() -> str:
+    settings = get_settings()
+    _, version = manifest(settings.model_manifest)
+    if settings.similarity_threshold is None:
+        raise ProductError(
+            "threshold_unset", "Calibrate and set SIMILARITY_THRESHOLD before processing."
+        )
+    config = (
+        version,
+        settings.similarity_threshold,
+        settings.identity_margin,
+        settings.video_fps,
+        settings.appearance_gap_seconds,
+        settings.min_face_pixels,
+        settings.min_blur_variance,
+        "trip-pipeline-1",
+    )
+    return hashlib.sha256(json.dumps(config).encode()).hexdigest()[:32]
+
+
+@dataclass
+class Face:
+    embedding: list[float]
+    box: list[int]
+    score: float
+
+
+class FaceEngine:
+    def __init__(self, path: Path):
+        # Prefork pools must not each spawn a thread for every host CPU.
+        cv2.setNumThreads(2)
+        data, self.version = manifest(path, verify=True)
+        self.backend = data["backend"]
+        self.lock = threading.Lock()
+        self.detector = cv2.FaceDetectorYN.create(
+            str(path.parent / data["detector"]["file"]), "", (640, 640), 0.85, 0.3, 5000
+        )
+        self.recognizer = (
+            cv2.FaceRecognizerSF.create(str(path.parent / data["recognizer"]["file"]), "")
+            if self.backend == "sface"
+            else None
+        )
+        if self.backend == "arcface":
+            import onnxruntime as ort
+
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 2
+            self.onnx = ort.InferenceSession(
+                str(path.parent / data["recognizer"]["file"]),
+                options,
+                providers=["CPUExecutionProvider"],
+            )
+            shape = self.onnx.get_inputs()[0].shape
+            if shape[1:] != [3, 112, 112]:
+                raise ProductError("model_shape", "ArcFace requires an NCHW 112×112 RGB model.")
+
+    def detect(self, image: np.ndarray, reference: bool = False) -> list[Face]:
+        settings = get_settings()
+        height, width = image.shape[:2]
+        if min(width, height) < 32:
+            raise ProductError("poor_quality", "The photo is too small. Use a clearer reference.")
+        scale = min(1.0, 1600 / max(width, height))
+        sample = (
+            cv2.resize(image, (round(width * scale), round(height * scale))) if scale < 1 else image
+        )
+        with self.lock:
+            self.detector.setInputSize((sample.shape[1], sample.shape[0]))
+            _, faces = self.detector.detect(sample)
+            rows = [] if faces is None else list(faces)
+            if reference and len(rows) != 1:
+                code = "no_face" if not rows else "multiple_faces"
+                raise ProductError(code, "Use a photo with exactly one clearly visible face.")
+            output = []
+            for row in rows:
+                x, y, w, h = row[:4]
+                crop = sample[
+                    max(0, int(y)) : min(sample.shape[0], int(y + h)),
+                    max(0, int(x)) : min(sample.shape[1], int(x + w)),
+                ]
+                quality = (
+                    min(w, h) >= settings.min_face_pixels
+                    and crop.size > 0
+                    and cv2.Laplacian(crop, cv2.CV_64F).var() >= settings.min_blur_variance
+                )
+                if not quality:
+                    if reference:
+                        raise ProductError(
+                            "poor_quality", "Use a sharper photo with a larger, well-lit face."
+                        )
+                    continue
+                if self.backend == "sface":
+                    aligned = self.recognizer.alignCrop(sample, row)
+                    vector = self.recognizer.feature(aligned)
+                else:
+                    # Five landmarks in YuNet order: right eye, left eye, nose, mouth corners.
+                    points = row[4:14].reshape(5, 2).astype(np.float32)
+                    target = np.array(
+                        [
+                            [38.2946, 51.6963],
+                            [73.5318, 51.5014],
+                            [56.0252, 71.7366],
+                            [41.5493, 92.3655],
+                            [70.7299, 92.2041],
+                        ],
+                        dtype=np.float32,
+                    )
+                    # YuNet outputs the person's right eye at image-left, matching ArcFace's template.
+                    matrix, _ = cv2.estimateAffinePartial2D(points, target, method=cv2.LMEDS)
+                    if matrix is None:
+                        continue
+                    aligned = cv2.warpAffine(sample, matrix, (112, 112))
+                    tensor = (aligned[:, :, ::-1].astype(np.float32) - 127.5) / 127.5
+                    tensor = np.transpose(tensor, (2, 0, 1))[None]
+                    vector = self.onnx.run(None, {self.onnx.get_inputs()[0].name: tensor})[0]
+                output.append(
+                    Face(
+                        padded(vector),
+                        [round(float(v) / scale) for v in (x, y, w, h)],
+                        float(row[-1]),
+                    )
+                )
+            return output
+
+
+@lru_cache(maxsize=1)
+def _cached_engine(path: str, version: str) -> FaceEngine:
+    return FaceEngine(Path(path))
+
+
+def engine() -> FaceEngine:
+    path = get_settings().model_manifest
+    _, version = manifest(path)
+    return _cached_engine(str(path.resolve()), version)
+
+
+engine.cache_clear = _cached_engine.cache_clear
+
+
+def identify(vector, references: dict, threshold: float, margin: float = 0.0):
+    scores = sorted(
+        (
+            (max(float(np.dot(unit(vector), unit(ref))) for ref in refs), participant)
+            for participant, refs in references.items()
+            if len(refs)
+        ),
+        reverse=True,
+    )
+    if not scores or scores[0][0] < threshold:
+        return None
+    if len(scores) > 1 and scores[0][0] - scores[1][0] < margin:
+        return None
+    return scores[0][1], min(1.0, max(-1.0, scores[0][0]))

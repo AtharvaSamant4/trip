@@ -1,0 +1,126 @@
+name: trip-memories
+
+x-app-environment: &app-environment
+  APP_ENV: development
+  DEMO_MODE: "false"
+  DATABASE_URL: postgresql+psycopg://trip_backend:${APP_DATABASE_PASSWORD:-not-configured}@db:5432/${POSTGRES_DB:-trip}
+  REDIS_URL: redis://redis:6379/0
+  TRIP_ACCESS_CODE_HASH: ${TRIP_ACCESS_CODE_HASH:-}
+  ARTIFACT_ENCRYPTION_KEY: ${ARTIFACT_ENCRYPTION_KEY:-}
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+  COOKIE_SECURE: "false"
+  SESSION_TTL_MINUTES: ${SESSION_TTL_MINUTES:-60}
+  ARTIFACT_BACKEND: local
+  ARTIFACT_DIR: /data/artifacts
+  WORK_DIR: /work
+  DRIVE_CREDENTIALS_JSON: ${DRIVE_CREDENTIALS_JSON:-}
+  MODEL_MANIFEST: /models/manifest.json
+  MODEL_BACKEND: ${MODEL_BACKEND:-sface}
+  MODEL_LICENSE_ACCEPTED: ${MODEL_LICENSE_ACCEPTED:-false}
+  ARCFACE_MODEL_URL: ${ARCFACE_MODEL_URL:-}
+  ARCFACE_MODEL_SHA256: ${ARCFACE_MODEL_SHA256:-}
+  SIMILARITY_THRESHOLD: ${SIMILARITY_THRESHOLD:-}
+  IDENTITY_MARGIN: ${IDENTITY_MARGIN:-0.05}
+  VIDEO_FPS: ${VIDEO_FPS:-2}
+  MAX_ORIGINAL_BYTES: ${MAX_ORIGINAL_BYTES:-2000000000}
+  MAX_EXPORT_BYTES: ${MAX_EXPORT_BYTES:-4000000000}
+  MAX_VIDEO_SECONDS: ${MAX_VIDEO_SECONDS:-7200}
+  VIDEO_TIMEOUT_SECONDS: ${VIDEO_TIMEOUT_SECONDS:-10800}
+  DRIVE_SYNC_INTERVAL_SECONDS: ${DRIVE_SYNC_INTERVAL_SECONDS:-900}
+  PRIVACY_CONTACT: ${PRIVACY_CONTACT:-Contact the trip administrator to withdraw consent.}
+
+x-backend: &backend
+  image: trip-memories-api:local
+  pull_policy: never
+  environment: *app-environment
+  volumes:
+    - private_data:/data
+    - model_data:/models
+    - scratch_data:/work
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-trip}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-not-configured}
+      POSTGRES_DB: ${POSTGRES_DB:-trip}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["redis_data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  migrate:
+    image: trip-memories-api:local
+    pull_policy: never
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://${POSTGRES_USER:-trip}:${POSTGRES_PASSWORD:-not-configured}@db:5432/${POSTGRES_DB:-trip}
+      APP_DATABASE_PASSWORD: ${APP_DATABASE_PASSWORD:-}
+    command: ["python", "-m", "app.cli", "local-bootstrap"]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *backend
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    ports: ["127.0.0.1:8002:8002"]
+    command: ["python", "-m", "app.runtime", "api"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.runtime", "worker"]
+    environment:
+      <<: *app-environment
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  beat:
+    <<: *backend
+    command: ["python", "-m", "app.runtime", "beat"]
+  web:
+    build:
+      context: ./apps/web
+      args:
+        BACKEND_URL: http://api:8002
+    ports: ["3000:3000"]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  private_data:
+  model_data:
+  scratch_data:
