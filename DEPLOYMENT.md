@@ -15,7 +15,8 @@ This guide deploys the real application. Account creation, provider plans, your 
 Install Docker Engine/Desktop with Compose v2, Python 3.12+ and uv. Allow approximately 15 GB of Docker/scratch disk; long videos/large exports need more. The application image includes FFmpeg. Node 22+ is needed only for native frontend development or browser tests.
 
 ```sh
-# Extract the source archive into a directory named trip-memories.
+# Clone the source repository, or extract the source archive instead.
+git clone https://github.com/AtharvaSamant4/trip.git trip-memories
 cd trip-memories
 uv sync --project apps/api --frozen
 uv run --project apps/api python scripts/configure_local.py \
@@ -181,14 +182,11 @@ The web development origin is localhost:3000 and its API rewrite points to 127.0
 
 ## 5. Production resources — manual dashboards
 
-Use a private GitHub repository. If needed, authenticate GitHub locally and publish the extracted source:
+The source repository is [AtharvaSamant4/trip](https://github.com/AtharvaSamant4/trip). Its `main` branch contains the audited implementation and preserved baseline history. Keep runtime credentials, models and private trip data outside Git. To obtain the source:
 
 ```sh
-git init -b main
-git add .
-git commit -m "Deploy Trip Memories"
-gh auth login
-gh repo create trip-memories --private --source=. --remote=origin --push
+git clone https://github.com/AtharvaSamant4/trip.git trip-memories
+cd trip-memories
 ```
 
 ### Supabase PostgreSQL

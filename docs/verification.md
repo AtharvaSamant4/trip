@@ -55,7 +55,7 @@ The final backend skips are exactly:
 2. Live private Supabase Storage put/get/delete: dedicated project credentials/bucket absent.
 3. Licensed operator-supplied ArcFace inference: compatible separately licensed weights absent. SFace does not validate ArcFace.
 
-No real participant enrollment/consent, group threshold calibration, credentialed production-smoke journey, native iOS Safari/physical Android camera check, provider limits/TLS/DNS/backup policy, cloud deployment or GitHub publication is claimed. No provider credentials were requested in chat. Deployment configuration and opt-in tests remain in DEPLOYMENT.md.
+No real participant enrollment/consent, group threshold calibration, credentialed production-smoke journey, native iOS Safari/physical Android camera check, provider limits/TLS/DNS/backup policy or cloud deployment is claimed. No provider credentials were requested in chat. Deployment configuration and opt-in tests remain in DEPLOYMENT.md.
 
 The Python advisory scan still reports [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) for Pillow 13.0.0. The application does not use the affected ImageMath operations. The indicated 13.1.0 fix returned 404 on PyPI at verification time. See [audit.md](audit.md); the scan is not described as clean.
 
@@ -100,4 +100,6 @@ configuration, consenting enrollment and threshold calibration.
 Container restarts were checked without an active real-media job. Durable
 in-flight recovery/fencing was exercised through PostgreSQL integration tests;
 hard-killing a production worker during a long real video remains an operator
-acceptance check. No remote Git repository or cloud deployment was created.
+acceptance check. Source is published to the operator-supplied
+[AtharvaSamant4/trip repository](https://github.com/AtharvaSamant4/trip), on `main`.
+This publishes application source only; no cloud deployment was performed.

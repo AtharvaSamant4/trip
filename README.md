@@ -18,7 +18,8 @@ This repository contains the real application. Production uses local CPU face in
 Prerequisites: Docker Engine/Desktop with Compose v2, Python 3.12+, [uv](https://docs.astral.sh/uv/), and about 15 GB free Docker/scratch space. Node 22+ is needed only for native frontend development/tests. Original files remain in your private Google Drive folder.
 
 ```sh
-# Extract the source ZIP into a directory and enter it, or clone your private repository.
+# Clone the source repository, or extract the source ZIP instead.
+git clone https://github.com/AtharvaSamant4/trip.git trip-memories
 cd trip-memories
 uv sync --project apps/api --frozen
 # Read MODEL_LICENSES.md and obtain consent before submitting any reference images.
