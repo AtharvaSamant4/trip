@@ -8,7 +8,7 @@ import pytest
 from app.errors import ProductError
 from app.services.faces import FaceEngine, identify
 from app.services.images import decode_image
-from app.services.video import frames, probe, transcode
+from app.services.video import frames, needs_playback, probe, transcode
 
 MODEL = os.environ.get("TEST_MODEL_MANIFEST")
 pytestmark = [
@@ -93,9 +93,14 @@ def test_actual_ffmpeg_sampling_timestamps_and_clip(model, tmp_path):
         timeout=60,
     )
     info = probe(video)
+    assert not needs_playback(info, "video/mp4")
+    assert needs_playback(info, "video/quicktime")
+    assert needs_playback({**info, "pixel_format": "yuv444p"}, "video/mp4")
+    assert needs_playback({**info, "audio_codecs": ["pcm_s16le"]}, "video/mp4")
     samples = list(frames(video, info))
     assert [timestamp for _, timestamp, _ in samples] == [0, 500, 1000, 1500]
     assert len(model.detect(samples[0][2])) == 2
     clip = tmp_path / "clip.mp4"
     transcode(video, clip, 0.25, 1.5)
     assert 1.0 <= probe(clip)["duration"] <= 1.6
+    assert not needs_playback(probe(clip), "video/mp4")

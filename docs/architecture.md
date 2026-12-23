@@ -54,10 +54,29 @@ Participants have versioned consent records, multiple model-versioned reference 
 
 Consent withdrawal takes the same lock as publication, removes biometric rows, invalidates all visitor sessions/results and makes their artifacts deletion-eligible. A stale worker therefore cannot publish after withdrawal. Filesystem cleanup uses job/token ownership and excludes active leases. Independent cleanup continues while media jobs run.
 
+Enrollment reserves an upload generation before staging and revalidates it under
+the trip lock afterward. Withdrawal or another enrollment cannot be overwritten
+by a late uploader. Search admission similarly rechecks the current session,
+consent epoch and pending-search limit after staging. Publication fences recheck
+session expiry and source version under the lock, independently of throttled
+in-flight checks. Session deletion and expiry cleanup use this same lock.
+
+Reconciliation recognizes already committed search/enrollment/index/export results
+after a crash before the final ledger acknowledgement, including on the final
+permitted attempt. It preserves completed results instead of marking them failed.
+
 ## Media and storage
 
 Drive files remain unmodified. Recursive sync checkpoints every page and detects complete-scan removals. File versions and pipeline/consent epochs prevent duplicate unchanged indexing. Protected original streams support byte ranges and recheck session validity during long delivery. ZIP creation writes chunks directly into a bounded disk archive; archives then stream from private storage after ownership/expiry checks. Unsafe path components and duplicate archive names are prevented.
 
 FFmpeg samples normalized presentation time (default 2 fps, including variable-rate and rotation metadata); OpenCV/real face inference handles sampled images. Each accepted sampled face is persisted, and nearby observations merge into displayed intervals. Timestamp clicks seek the original or its compatible playback copy. Optional clips re-encode bounded padded intervals without replacing originals. HEIC/AVIF images are decoded server-side; original bytes remain downloadable even if a browser cannot render their format.
+
+Playback suitability checks container MIME, video codec, pixel format and audio
+codecs. Incompatible files get H.264/yuv420p/AAC MP4 copies. Small thumbnail bytes
+stay in memory until indexing/transcoding finishes, avoiding expiration during
+long video processing. Artifact delivery supports single byte ranges and HEAD
+and rechecks session/artifact validity between 1 MiB chunks for both local and
+Supabase storage. The photo viewer uses a whole-image JPEG preview for formats
+such as HEIC/TIFF while retaining the original download.
 
 Reference staging and generated artifacts survive service restarts through private shared storage. Raw reference uploads are encrypted with the server-only staging key. Scratch originals/frames are temporary and recoverable from Drive. Model caches can be rebuilt only from explicitly accepted, verified sources. See PRIVACY.md for retention and backup caveats.

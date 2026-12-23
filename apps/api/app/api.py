@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from app.auth import Db, Queue, Visitor, forget, limit, owned_search, unlock
 from app.config import get_settings
 from app.db import (
+    AccessSession,
     Appearance,
     Artifact,
     DownloadJob,
@@ -208,6 +209,7 @@ def create_product_app():
                     409,
                     "The album is still being prepared. Ask the administrator to complete enrollment and indexing before searching.",
                 )
+            epoch = trip.consent_epoch
             data = []
             for upload in references:
                 content = await upload.read(4 * 1024 * 1024 + 1)
@@ -217,12 +219,46 @@ def create_product_app():
                 await run_in_threadpool(stage, db, content, session_id=visitor.id)
                 for content in data
             ]
+            # Staging commits independently so crashes remain cleanup-tracked.
+            # Recheck admission atomically after those commits and before queuing.
+            current = db.scalar(
+                select(Trip)
+                .where(Trip.id.is_(True))
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            try:
+                if not db.scalar(
+                    select(AccessSession.id).where(
+                        AccessSession.id == visitor.id, AccessSession.expires_at > now()
+                    )
+                ):
+                    raise HTTPException(401, "Your session expired. Enter the trip code again.")
+                if not current or current.consent_epoch != epoch:
+                    raise HTTPException(409, "Enrollment changed. Please submit a fresh search.")
+                if (
+                    db.scalar(
+                        select(func.count())
+                        .select_from(Search)
+                        .where(Search.session_id == visitor.id, Search.status == "pending")
+                    )
+                    >= settings.max_active_searches
+                ):
+                    raise HTTPException(
+                        429, "Wait for your current searches to finish before starting another."
+                    )
+            except HTTPException:
+                from app.processing import retire_references
+
+                retire_references(db, {"references": [str(row.id) for row in artifacts]})
+                db.commit()
+                raise
             search = Search(
                 id=uuid.uuid4(),
                 session_id=visitor.id,
                 consent_version="biometric-search-v2",
                 reference_count=len(references),
-                epoch=trip.consent_epoch,
+                epoch=epoch,
             )
             db.add(search)
             db.flush()
@@ -369,7 +405,9 @@ def create_product_app():
     ):
         row = authorized_media(search_id, media_id, visitor, db)
         if row.thumbnail_id:
-            return artifact_file(db.get(Artifact, row.thumbnail_id), request, "preview.jpg")
+            return artifact_file(
+                db.get(Artifact, row.thumbnail_id), request, "preview.jpg", session_id=visitor.id
+            )
         if row.kind == "photo":
             return original(row, request, visitor.id)
         raise HTTPException(404, "A preview is not available yet.")
@@ -384,7 +422,9 @@ def create_product_app():
         if row.kind != "video":
             raise HTTPException(404, "Video not found.")
         return (
-            artifact_file(db.get(Artifact, row.playback_id), request, "video.mp4")
+            artifact_file(
+                db.get(Artifact, row.playback_id), request, "video.mp4", session_id=visitor.id
+            )
             if row.playback_id
             else original(row, request, visitor.id)
         )
@@ -494,6 +534,7 @@ def create_product_app():
             request,
             "trip-memories.zip" if row.kind == "zip" else "trip-memory-clip.mp4",
             True,
+            session_id=visitor.id,
         )
 
     return app

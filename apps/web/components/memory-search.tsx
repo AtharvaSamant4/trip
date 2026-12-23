@@ -41,6 +41,7 @@ type Media = {
   timestamps: number[];
   duration_seconds?: number;
   byte_size?: number;
+  mime_type?: string;
 };
 type Progress = {
   status: string;
@@ -409,6 +410,16 @@ export function MemorySearch() {
   const shown =
     results?.items.filter((item) => filter === "all" || item.kind === filter) ??
     [];
+  const viewingPreview =
+    viewing?.kind === "photo" &&
+    !!viewing.mime_type &&
+    ![
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "image/gif",
+      "image/avif",
+    ].includes(viewing.mime_type);
   const openMedia = (item: Media, position?: number) => {
     setVideoAt(position ?? item.timestamps[0] ?? 0);
     setViewing(item);
@@ -1177,7 +1188,11 @@ export function MemorySearch() {
               />
             ) : (
               <img
-                src={privateUrl(viewing.original_url ?? viewing.preview_url)}
+                src={privateUrl(
+                  viewingPreview
+                    ? viewing.preview_url
+                    : (viewing.original_url ?? viewing.preview_url),
+                )}
                 alt={viewing.title}
               />
             )}
@@ -1187,7 +1202,9 @@ export function MemorySearch() {
                 {viewing.filename}
                 {demo
                   ? " · Synthetic original illustration"
-                  : " · Complete original media"}
+                  : viewingPreview
+                    ? " · Whole-image preview; download the original for full quality"
+                    : " · Complete original media"}
               </p>
               {viewing.kind === "video" && (
                 <div className="timestamp-list">

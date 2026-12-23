@@ -77,10 +77,14 @@ def dispatch():
             job.error_message = (
                 "Processing stopped after repeated failures. The administrator can retry."
             )
-        from app.processing import fail_related
+        from app.processing import fail_related, related_complete
 
         for job in exhausted:
-            fail_related(db, job, terminal=True)
+            if related_complete(db, job):
+                job.status = "succeeded"
+                job.last_error_code, job.error_message = None, None
+            else:
+                fail_related(db, job, terminal=True)
         rows = list(
             db.scalars(
                 select(Job)
@@ -151,6 +155,7 @@ def claim(job_id: uuid.UUID):
                 updated_at=now(),
             )
             .returning(Job.id)
+            .execution_options(synchronize_session=False)
         ).scalar()
         db.commit()
     return token if result else None
@@ -232,7 +237,12 @@ class Context:
 
     def fence(self, db, epoch: int | None = None):
         self.check()
-        trip = db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
+        trip = db.scalar(
+            select(Trip)
+            .where(Trip.id.is_(True))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         row = db.scalar(
             select(Job)
             .where(
@@ -245,10 +255,29 @@ class Context:
         )
         if not row:
             raise LeaseLost()
+        epoch = self.expected_epoch if epoch is None else epoch
         if epoch is not None and (not trip or trip.consent_epoch != epoch):
             raise ProductError(
                 "consent_changed", "Consent or enrollment changed; indexing will be rebuilt."
             )
+        # check() is throttled and runs before the lock. Publication must validate
+        # the current state again while holding the same lock as deletion/sync.
+        from app.db import AccessSession, Media
+
+        if self.session_id and not db.scalar(
+            select(AccessSession.id).where(
+                AccessSession.id == self.session_id, AccessSession.expires_at > now()
+            )
+        ):
+            raise ProductError("session_expired", "The private session expired during processing.")
+        if self.source:
+            media = db.scalar(
+                select(Media)
+                .where(Media.id == self.source[0])
+                .execution_options(populate_existing=True)
+            )
+            if not media or media.deleted_at or media.drive_version != self.source[1]:
+                raise ProductError("source_changed", "The source changed during processing.")
         return trip
 
     def progress(self, current: int, total: int):
@@ -256,7 +285,12 @@ class Context:
         with get_db() as db:
             count = db.execute(
                 update(Job)
-                .where(Job.id == self.id, Job.lease_token == self.token, Job.status == "running")
+                .where(
+                    Job.id == self.id,
+                    Job.lease_token == self.token,
+                    Job.status == "running",
+                    Job.lease_until > now(),
+                )
                 .values(progress=current, total=total, updated_at=now())
             ).rowcount
             db.commit()
@@ -265,7 +299,7 @@ class Context:
 
 
 def run(job_id: str):
-    from app.processing import HANDLERS, fail_related
+    from app.processing import HANDLERS, fail_related, related_complete
 
     identity = uuid.UUID(job_id)
     token = claim(identity)
@@ -312,11 +346,18 @@ def run(job_id: str):
                 select(Job).where(Job.id == identity, Job.lease_token == token).with_for_update()
             )
             if job:
-                retry = public.retryable and job.attempts < get_settings().max_job_attempts
-                job.status = "pending" if retry else "failed"
+                completed = related_complete(db, job)
+                retry = (
+                    not completed
+                    and public.retryable
+                    and job.attempts < get_settings().max_job_attempts
+                )
+                job.status = "succeeded" if completed else "pending" if retry else "failed"
                 job.available_at = now() + timedelta(seconds=min(900, 5 * 2**job.attempts))
                 job.dispatched_at, job.lease_token, job.lease_until = None, None, None
-                job.last_error_code, job.error_message = public.code, public.message
+                job.last_error_code, job.error_message = (
+                    (None, None) if completed else (public.code, public.message)
+                )
                 fail_related(db, job, terminal=not retry)
                 db.commit()
         log.warning("job_failed job=%s code=%s type=%s", job_id, public.code, type(error).__name__)

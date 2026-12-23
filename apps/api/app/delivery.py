@@ -2,10 +2,10 @@ import re
 from urllib.parse import quote
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 
 from app.config import get_settings
-from app.db import AccessSession, get_db, now
+from app.db import AccessSession, Artifact, get_db, now
 from app.errors import ProductError
 from app.services.drive import Drive
 from app.services.storage import store
@@ -14,12 +14,13 @@ from app.services.storage import store
 def validate_range(value: str | None, size: int | None):
     if value is None:
         return None
-    match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
+    match = re.fullmatch(r"bytes=(\d{0,20})-(\d{0,20})", value)
     valid = match and any(match.groups())
-    if valid and size:
+    if valid and size is not None:
         first, last = match.groups()
-        valid = (not first and int(last) > 0) or (
-            bool(first) and int(first) < size and (not last or int(last) >= int(first))
+        valid = size > 0 and (
+            (not first and int(last) > 0)
+            or (bool(first) and int(first) < size and (not last or int(last) >= int(first)))
         )
     if not valid:
         raise HTTPException(
@@ -87,7 +88,22 @@ def original(media, request, session_id, download=False):
     )
 
 
-def artifact_file(artifact, request, filename="download", download=False):
+def delivery_allowed(session_id, artifact_id=None):
+    with get_db() as db:
+        session = db.get(AccessSession, session_id)
+        if not session or session.expires_at.replace(tzinfo=now().tzinfo) <= now():
+            return False
+        if artifact_id:
+            artifact = db.get(Artifact, artifact_id)
+            return bool(
+                artifact
+                and artifact.ready
+                and artifact.expires_at.replace(tzinfo=now().tzinfo) > now()
+            )
+        return True
+
+
+def artifact_file(artifact, request, filename="download", download=False, *, session_id):
     if (
         not artifact
         or not artifact.ready
@@ -98,11 +114,41 @@ def artifact_file(artifact, request, filename="download", download=False):
     headers = {"Content-Disposition": disposition(filename, download), "Accept-Ranges": "bytes"}
     private = store()
     private.ensure_private()
+    artifact_id = artifact.id
     if get_settings().artifact_backend == "local":
         path = private._path(artifact.object_key)
         if not path.is_file():
             raise HTTPException(410, "The private artifact is unavailable. Generate it again.")
-        return FileResponse(path, media_type=artifact.mime_type, headers=headers)
+        size = path.stat().st_size
+        validate_range(value, size)
+        start, end = 0, size - 1
+        if value:
+            first, last = value.removeprefix("bytes=").split("-")
+            if first:
+                start = int(first)
+                end = min(end, int(last)) if last else end
+            else:
+                start = max(0, size - int(last))
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        headers["Content-Length"] = str(max(0, end - start + 1))
+
+        def local_stream():
+            with path.open("rb") as source:
+                source.seek(start)
+                remaining = end - start + 1
+                while remaining > 0 and delivery_allowed(session_id, artifact_id):
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+        return StreamingResponse(
+            iter(()) if request.method == "HEAD" else local_stream(),
+            status_code=206 if value else 200,
+            media_type=artifact.mime_type,
+            headers=headers,
+        )
     client_context = private._client()
     client = client_context.__enter__()
     response_context = client.stream(
@@ -136,7 +182,10 @@ def artifact_file(artifact, request, filename="download", download=False):
 
     def stream():
         try:
-            yield from response.iter_bytes(1024 * 1024)
+            for chunk in response.iter_bytes(1024 * 1024):
+                if not delivery_allowed(session_id, artifact_id):
+                    return
+                yield chunk
         finally:
             close()
 

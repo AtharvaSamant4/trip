@@ -38,6 +38,19 @@ Compose starts:
 
 Open **http://localhost:3000**. Use the code you chose. API reference: http://localhost:8002/docs (development only). Health: `/health/live` and `/health/ready`. Uploads/results remain unavailable until enrollment/indexing are ready.
 
+If another project occupies these ports, set `WEB_PORT`, `API_PORT`, `POSTGRES_PORT`
+and `REDIS_PORT` in the private root `.env`. Defaults remain 3000, 8002, 5432 and
+6379. All published ports bind to loopback. Update `ALLOWED_ORIGINS` to the chosen
+frontend origin; native development also needs matching `DATABASE_URL`, `REDIS_URL`
+and frontend `BACKEND_URL`. Container-to-container addresses remain unchanged.
+On machines with several Docker contexts, use the working Linux context explicitly,
+for example `docker --context desktop-linux compose ...`.
+
+`docker compose up --wait` now checks frontend HTTP delivery, worker-supervisor
+freshness and successful reconciler cycles as well as API/database/Redis health.
+These checks do not prove provider credentials, enrollment accuracy or a full visitor
+journey. Use the integration and acceptance checks below for those boundaries.
+
 ```sh
 docker compose logs -f api worker beat
 docker compose exec -T api python -m app.cli init --title "Our trip" --folder-id YOUR_DRIVE_FOLDER_ID
@@ -95,6 +108,12 @@ docker compose exec -T api python -m app.cli clear-sessions
 ```
 
 Rebuild changes the whole index epoch and invalidates old searches. A recognizer/model change also requires fresh enrollment references; vectors from different models are never compared. Failed search/enrollment jobs require resubmission because raw uploads are removed. Superseded/expired-session jobs are not reusable.
+
+This audit revision changes the processing pipeline version to `trip-pipeline-2`
+for stricter browser playback checks. After upgrading, restart all application
+services and run `index --rebuild`; references from the same model remain usable.
+Changing only the configured backend cannot silently reuse a different installed
+manifest: explicitly install the selected licensed model, re-enroll and rebuild.
 
 ```sh
 docker compose exec -T db psql -U trip -d trip -v ON_ERROR_STOP=1 -f - < database/verify.sql
@@ -268,6 +287,11 @@ npm run build
 npx playwright install --with-deps chromium
 npm test
 ```
+
+If port 3000 is occupied, run browser checks with `PLAYWRIGHT_PORT=3301 npm test`
+(PowerShell: `$env:PLAYWRIGHT_PORT='3301'; npm test`). The test runner starts its
+own server and refuses an occupied port so an unrelated application cannot be
+mistaken for Trip Memories. Use `-- --workers=1` on a busy laptop.
 
 Real-model tests use generated fictional faces and actual ONNX/OpenCV/FFmpeg execution. They are skipped, not called passed, unless model paths are supplied. ArcFace has a separate optional operator-weight test. Browser tests cover actual browser actions with controlled API responses and real video/download transport; backend pipeline tests exercise actual inference, media decoding, persistence and archives separately.
 

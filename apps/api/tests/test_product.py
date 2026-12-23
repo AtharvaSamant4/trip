@@ -152,7 +152,11 @@ def ready_search(product):
         return search.id, media.id, participant.id
 
 
-def test_production_access_hash_and_rate_limit(product):
+def test_production_access_hash_and_rate_limit(product, monkeypatch):
+    import app.auth
+
+    # Keep the fixed rate window stable even on slow/contended development hosts.
+    monkeypatch.setattr(app.auth, "time", SimpleNamespace(time=lambda: 1_200_000))
     assert product.client.post("/api/v1/access", json={"code": "incorrect"}).status_code == 401
     unlock(product.client)
     assert product.client.get("/api/v1/session").status_code == 200
@@ -169,6 +173,93 @@ def test_production_access_hash_and_rate_limit(product):
     for _ in range(18):
         assert product.client.post("/api/v1/access", json={"code": "bad"}).status_code == 401
     assert product.client.post("/api/v1/access", json={"code": "bad"}).status_code == 429
+
+
+def test_artifact_ranges_head_and_revoked_stream(product):
+    import asyncio
+
+    from app.auth import forget
+    from app.delivery import artifact_file
+    from app.processing import publish_artifact
+
+    search_id, media_id, _ = ready_search(product)
+    payload = b"a" * (3 * 1024 * 1024)
+    artifact_id = publish_artifact(payload, "thumbnail", "image/jpeg", media_id=media_id)
+    with product.factory() as db:
+        db.get(Media, media_id).thumbnail_id = artifact_id
+        db.commit()
+        session_id = db.scalar(select(AccessSession.id))
+    url = f"/api/v1/searches/{search_id}/media/{media_id}/preview"
+    response = product.client.get(url, headers={"Range": "bytes=-10"})
+    assert response.status_code == 206 and response.content == payload[-10:]
+    assert (
+        response.headers["content-range"]
+        == f"bytes {len(payload) - 10}-{len(payload) - 1}/{len(payload)}"
+    )
+    response = product.client.head(url, headers={"Range": "bytes=1-4"})
+    assert response.status_code == 206 and response.content == b""
+    assert response.headers["content-length"] == "4"
+    assert product.client.get(url, headers={"Range": "bytes=99999999-"}).status_code == 416
+
+    async def consume():
+        with product.factory() as db:
+            response = artifact_file(
+                db.get(Artifact, artifact_id),
+                SimpleNamespace(headers={}, method="GET"),
+                session_id=session_id,
+            )
+        assert len(await anext(response.body_iterator)) == 1024 * 1024
+        with product.factory() as db:
+            forget(db, db.get(AccessSession, session_id))
+        with pytest.raises(StopAsyncIteration):
+            await anext(response.body_iterator)
+
+    asyncio.run(consume())
+
+
+def test_committed_search_survives_final_attempt_crash(product):
+    from app.jobs import dispatch, enqueue
+
+    search_id, _, _ = ready_search(product)
+    with product.factory() as db:
+        job = enqueue(db, "search", f"search:{search_id}", {"search_id": str(search_id)})
+        job.status, job.attempts = "running", get_settings().max_job_attempts
+        job.lease_until, job.lease_token = now() - timedelta(seconds=1), "a" * 48
+        db.commit()
+        identity = job.id
+    dispatch()
+    with product.factory() as db:
+        assert db.get(Job, identity).status == "succeeded"
+        assert db.get(Search, search_id).status == "ready"
+
+
+def test_publication_fence_rechecks_cached_session_and_source(product):
+    from app.errors import ProductError
+    from app.jobs import Context, claim, enqueue
+
+    _, media_id, _ = ready_search(product)
+    with product.factory() as db:
+        session_id = db.scalar(select(AccessSession.id))
+        job = enqueue(db, "index", "fence-regression", {})
+        db.commit()
+        identity = job.id
+    context = Context(identity, claim(identity))
+    context.session_id, context.source = session_id, (media_id, "1")
+    context.check()  # Populate the throttled check cache before invalidation.
+    with product.factory() as db:
+        db.get(Media, media_id).drive_version = "2"
+        db.commit()
+    with product.factory() as db, pytest.raises(ProductError) as error:
+        context.fence(db)
+    assert error.value.code == "source_changed"
+    context.source = None
+    with product.factory() as db:
+        db.get(AccessSession, session_id).created_at = now() - timedelta(minutes=10)
+        db.get(AccessSession, session_id).expires_at = now() - timedelta(seconds=1)
+        db.commit()
+    with product.factory() as db, pytest.raises(ProductError) as error:
+        context.fence(db)
+    assert error.value.code == "session_expired"
 
 
 def test_real_upload_is_encrypted_and_queued(product, monkeypatch):
@@ -295,6 +386,38 @@ def test_withdrawal_removes_biometrics_and_sessions(product):
         assert db.scalar(select(ParticipantMedia)) is None
         assert db.scalar(select(SearchResult)) is None
     assert product.client.get(f"/api/v1/searches/{search_id}").status_code == 401
+
+
+def test_withdrawal_during_enrollment_staging_cannot_queue_stale_consent(product, monkeypatch):
+    from app.cli import init, submit_enrollment
+    from app.errors import ProductError
+    from app.privacy import withdraw
+    from app.services import storage
+
+    init("Fictional consent race")
+    original_stage = storage.stage
+    calls = []
+
+    def stage_then_withdraw(*args, **kwargs):
+        artifact = original_stage(*args, **kwargs)
+        if not calls:
+            with product.factory() as db:
+                withdraw(db, 1)
+        calls.append(artifact.id)
+        return artifact
+
+    monkeypatch.setattr(storage, "stage", stage_then_withdraw)
+    with pytest.raises(ProductError) as error:
+        submit_enrollment(1, "Fictional", [png()] * 3, "fictional-v1", True)
+    assert error.value.code == "consent_withdrawn"
+    with product.factory() as db:
+        assert db.scalar(select(Job).where(Job.kind == "enroll")) is None
+        participant = db.scalar(select(Participant).where(Participant.slot == 1))
+        assert participant.revoked_at and participant.enrollment_job_id is None
+        assert all(
+            row.expires_at.replace(tzinfo=now().tzinfo) <= now()
+            for row in db.scalars(select(Artifact))
+        )
 
 
 def test_idempotent_jobs_lease_fencing_and_recovery(product):
@@ -615,6 +738,26 @@ def test_complete_real_pipeline_with_controlled_drive_transport(
             )
 
     monkeypatch.setattr(processing, "Drive", FakeDrive)
+    actual_frames = processing.frames
+
+    def frames_with_cleanup(*args, **kwargs):
+        from app.jobs import cleanup_artifacts
+
+        for sample in actual_frames(*args, **kwargs):
+            yield sample
+            # Simulate a long video crossing the temporary-artifact deadline
+            # while the independent reconciler runs between sampled frames.
+            with product.factory() as db:
+                for artifact in db.scalars(
+                    select(Artifact)
+                    .join(Media, Artifact.media_id == Media.id)
+                    .where(Artifact.kind == "thumbnail", Media.status == "processing")
+                ):
+                    artifact.expires_at = now() - timedelta(seconds=1)
+                db.commit()
+            cleanup_artifacts()
+
+    monkeypatch.setattr(processing, "frames", frames_with_cleanup)
     import app.delivery
 
     monkeypatch.setattr(app.delivery, "Drive", FakeDrive)

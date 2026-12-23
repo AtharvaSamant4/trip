@@ -32,6 +32,11 @@ The setup script prompts privately for your shared code, stores only an Argon2id
 
 Open **http://localhost:3000**. API port: **8002**. Model files are downloaded explicitly after license acceptance, verified against a manifest, and cached in a separate volume. The separate migration service applies forward migrations and provisions the restricted `trip_backend` database login before API startup. API/worker containers never receive the database owner's credentials.
 
+Ports can be changed with `WEB_PORT`, `API_PORT`, `POSTGRES_PORT` and `REDIS_PORT`;
+see DEPLOYMENT.md for matching origin/native settings. All Compose ports are local
+loopback bindings. Read [the audit findings](docs/audit.md) and the current
+[verification report](docs/verification.md) before deployment.
+
 Configure the trip and enroll all eight participants:
 
 ```sh

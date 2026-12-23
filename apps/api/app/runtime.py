@@ -61,6 +61,7 @@ def supervise_workers():
                         "-A",
                         "app.worker:celery_app",
                         "worker",
+                        "--pool=solo" if os.name == "nt" else "--pool=prefork",
                         "--loglevel=INFO",
                         "--concurrency",
                         os.environ.get("WORKER_CONCURRENCY", "1"),
@@ -80,6 +81,9 @@ def supervise_workers():
                 raise SystemExit(
                     "A worker pool stopped; restart the service to recover its leases."
                 )
+            from app.health import heartbeat
+
+            heartbeat("worker")
             if time.monotonic() - last_cleanup > 60:
                 from app.maintenance import cleanup_local_work
 
@@ -94,7 +98,10 @@ def supervise_workers():
             try:
                 process.wait(timeout=20)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    process.kill()
+                else:
+                    os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
 
 

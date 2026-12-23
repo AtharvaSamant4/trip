@@ -69,7 +69,7 @@ def pipeline_version() -> str:
         settings.appearance_gap_seconds,
         settings.min_face_pixels,
         settings.min_blur_variance,
-        "trip-pipeline-1",
+        "trip-pipeline-2",
     )
     return hashlib.sha256(json.dumps(config).encode()).hexdigest()[:32]
 

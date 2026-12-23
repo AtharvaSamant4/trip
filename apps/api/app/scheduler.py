@@ -31,6 +31,9 @@ def main():
             if interval and time.monotonic() >= next_sync:
                 schedule_sync.run()
                 next_sync = time.monotonic() + interval
+            from app.health import heartbeat
+
+            heartbeat("beat")
         except Exception as error:
             # No exception payloads: they may contain driver parameters or private upstream URLs.
             log.warning("reconciliation_retry type=%s", type(error).__name__)

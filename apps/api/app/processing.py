@@ -35,7 +35,7 @@ from app.services.drive import Drive
 from app.services.faces import engine, identify, pipeline_version, unit
 from app.services.images import decode_image, thumbnail
 from app.services.storage import read_reference, store
-from app.services.video import frames, intervals, probe, transcode
+from app.services.video import frames, intervals, needs_playback, probe, transcode
 
 
 def temporary(ctx=None):
@@ -87,7 +87,7 @@ def retire_references(db, payload):
 
 
 def fail_related(db, job: Job, terminal: bool):
-    if not terminal:
+    if not terminal or related_complete(db, job):
         return
     payload = job.payload
     if job.kind == "search":
@@ -115,6 +115,31 @@ def fail_related(db, job: Job, terminal: bool):
         if media and media.drive_version == payload["version"]:
             media.status = "failed"
     retire_references(db, payload)
+
+
+def related_complete(db, job: Job) -> bool:
+    """A committed result survives a crash before the ledger acknowledgement."""
+    payload = job.payload
+    if job.kind == "search":
+        row = db.get(Search, uuid.UUID(payload["search_id"]))
+        return bool(row and row.status == "ready")
+    if job.kind == "enroll":
+        row = db.get(Participant, uuid.UUID(payload["participant_id"]))
+        return bool(row and row.enrollment_job_id == job.id and row.enrollment_status == "ready")
+    if job.kind in {"zip", "clip"}:
+        row = db.get(DownloadJob, uuid.UUID(payload["export_id"]))
+        return bool(row and row.status == "ready" and row.artifact_id)
+    if job.kind == "index":
+        row = db.get(Media, uuid.UUID(payload["media_id"]))
+        return bool(
+            row
+            and row.status == "ready"
+            and not row.deleted_at
+            and row.indexed_version == payload["version"]
+            and row.indexed_model == payload["pipeline"]
+            and row.indexed_epoch == payload["epoch"]
+        )
+    return False
 
 
 def enroll(ctx, payload):
@@ -384,7 +409,7 @@ def index_media(ctx, payload):
             raise ProductError(
                 "source_changed", "The original changed during download. Resynchronize Drive."
             )
-        info, thumb_id, playback_id = {}, None, None
+        info, thumb_data, playback_id = {}, None, None
         if kind == "photo":
             if path.stat().st_size > 64 * 1024 * 1024:
                 raise ProductError(
@@ -403,14 +428,10 @@ def index_media(ctx, payload):
         for index, timestamp, image in samples:
             processed = index + 1
             ctx.check()
-            if thumb_id is None:
-                thumb_id = publish_artifact(
-                    thumbnail(image),
-                    "thumbnail",
-                    "image/jpeg",
-                    media_id=identity,
-                    minutes=settings.staging_ttl_minutes,
-                )
+            if thumb_data is None:
+                # Keep this small JPEG until processing finishes. A long video must
+                # not outlive the temporary artifact's cleanup deadline.
+                thumb_data = thumbnail(image)
             for face in model.detect(image):
                 match = identify(
                     face.embedding, refs, settings.similarity_threshold, settings.identity_margin
@@ -441,7 +462,7 @@ def index_media(ctx, payload):
         flush()
         # FFprobe reports MOV and MP4 using the same format-family string. Drive's
         # MIME metadata distinguishes QuickTime originals that need an MP4 copy.
-        if kind == "video" and (info.get("codec") != "h264" or source_mime != "video/mp4"):
+        if kind == "video" and needs_playback(info, source_mime):
             playable = Path(directory) / "playback.mp4"
             transcode(path, playable)
             playback_id = publish_artifact(
@@ -451,6 +472,17 @@ def index_media(ctx, payload):
                 media_id=identity,
                 minutes=settings.staging_ttl_minutes,
             )
+        thumb_id = (
+            publish_artifact(
+                thumb_data,
+                "thumbnail",
+                "image/jpeg",
+                media_id=identity,
+                minutes=settings.staging_ttl_minutes,
+            )
+            if thumb_data is not None
+            else None
+        )
         with get_db() as db:
             ctx.fence(db, payload["epoch"])
             media = db.get(Media, identity)

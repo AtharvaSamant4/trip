@@ -31,10 +31,25 @@ def probe(path: Path) -> dict:
             "height": height,
             "duration": float(data["format"].get("duration", video.get("duration", 0))),
             "codec": video.get("codec_name"),
+            "pixel_format": video.get("pix_fmt"),
+            "audio_codecs": [
+                s.get("codec_name") for s in data["streams"] if s.get("codec_type") == "audio"
+            ],
             "format": data["format"].get("format_name", ""),
         }
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, StopIteration):
         raise ProductError("video_decode", "The video could not be decoded by FFmpeg.") from None
+
+
+def needs_playback(info: dict, mime_type: str) -> bool:
+    # H.264 alone is insufficient: 10-bit/4:4:4 video and unsupported audio can
+    # still fail in phone browsers. Preserve the original and make a safe copy.
+    return (
+        mime_type != "video/mp4"
+        or info.get("codec") != "h264"
+        or info.get("pixel_format") != "yuv420p"
+        or any(codec != "aac" for codec in info.get("audio_codecs", []))
+    )
 
 
 def frames(path: Path, info: dict, check=lambda: None):

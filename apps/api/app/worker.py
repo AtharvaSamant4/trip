@@ -38,6 +38,7 @@ celery_app.conf.update(
 @celery_app.task(name="sessions.cleanup")
 def cleanup_sessions():
     with get_db() as db:
+        db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
         expired = select(AccessSession.id).where(AccessSession.expires_at <= now())
         db.execute(
             update(Artifact).where(Artifact.session_id.in_(expired)).values(expires_at=now())

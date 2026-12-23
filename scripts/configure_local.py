@@ -81,9 +81,10 @@ def main():
     ):
         values["POSTGRES_PASSWORD"] = secrets.token_urlsafe(24)
     values["DATABASE_URL"] = (
-        f"postgresql+psycopg://trip_backend:{quote(values['APP_DATABASE_PASSWORD'], safe='')}@127.0.0.1:5432/{values['POSTGRES_DB']}"
+        f"postgresql+psycopg://trip_backend:{quote(values['APP_DATABASE_PASSWORD'], safe='')}@127.0.0.1:{values['POSTGRES_PORT']}/{values['POSTGRES_DB']}"
     )
-    values["REDIS_URL"] = "redis://127.0.0.1:6379/0"
+    values["REDIS_URL"] = f"redis://127.0.0.1:{values['REDIS_PORT']}/0"
+    values["BACKEND_URL"] = f"http://127.0.0.1:{values['API_PORT']}"
     if args.drive_credentials:
         document = json.loads(args.drive_credentials.read_text())
         if document.get("type") not in {"service_account", "authorized_user"}:

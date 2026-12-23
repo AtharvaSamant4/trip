@@ -41,11 +41,11 @@ def migrate(directory: Path = Path("../../database/migrations")):
     import psycopg
 
     url = os.environ.get("MIGRATION_DATABASE_URL")
-    if not url:
+    if not url and not (os.environ.get("PGHOST") and os.environ.get("PGPASSWORD")):
         raise typer.BadParameter(
             "Set MIGRATION_DATABASE_URL to the owner's postgresql:// connection string."
         )
-    with psycopg.connect(url, autocommit=True) as connection:
+    with psycopg.connect(url or "", autocommit=True) as connection:
         connection.execute("SET search_path TO public,extensions")
         connection.execute("SELECT pg_advisory_lock(807261)")
         try:
@@ -103,7 +103,7 @@ def local_bootstrap():
         raise typer.BadParameter(
             "Generate APP_DATABASE_PASSWORD with scripts/configure_local.py first."
         )
-    with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"]) as connection:
+    with psycopg.connect(os.environ.get("MIGRATION_DATABASE_URL", "")) as connection:
         if not connection.execute("SELECT 1 FROM pg_roles WHERE rolname='trip_backend'").fetchone():
             connection.execute(
                 sql.SQL(
@@ -157,7 +157,12 @@ def prepare_models():
 
     settings = get_settings()
     try:
-        manifest(settings.model_manifest, verify=True)
+        data, _ = manifest(settings.model_manifest, verify=True)
+        if data["backend"] != settings.model_backend:
+            raise ProductError(
+                "model_backend",
+                "The installed manifest uses a different backend. Install the selected licensed model explicitly, then re-enroll and rebuild.",
+            )
         return
     except ProductError:
         if settings.model_manifest.exists():
@@ -264,6 +269,10 @@ def submit_enrollment(slot, name, images, notice_version, consent_received):
             from app.privacy import withdraw
 
             withdraw(db, slot)
+            db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
+            db.refresh(participant, with_for_update=True)
+        reservation = uuid.uuid4()
+        participant.enrollment_job_id = reservation
         participant.display_name, participant.consent_version = name[:100], notice_version[:100]
         participant.consented_at, participant.revoked_at = now(), None
         participant.enrollment_status, participant.updated_at = "pending", now()
@@ -274,6 +283,26 @@ def submit_enrollment(slot, name, images, notice_version, consent_received):
         )
         db.commit()
         artifacts = [stage(db, data, participant_id=participant.id) for data in images]
+        db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
+        current = db.scalar(
+            select(Participant)
+            .where(Participant.id == participant.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if (
+            not current
+            or current.revoked_at is not None
+            or current.enrollment_job_id != reservation
+        ):
+            from app.processing import retire_references
+
+            retire_references(db, {"references": [str(row.id) for row in artifacts]})
+            db.commit()
+            raise ProductError(
+                "consent_withdrawn",
+                "Enrollment consent was withdrawn or replaced during upload. Obtain fresh consent before resubmitting.",
+            )
         job = enqueue(
             db,
             "enroll",

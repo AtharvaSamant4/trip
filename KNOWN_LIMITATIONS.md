@@ -11,6 +11,11 @@ The source contains real inference, enrollment, Drive synchronization/delivery, 
 
 ## Operating limits
 
+- The dependency audit still reports Pillow ImageMath advisory
+  [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9).
+  The application does not use the affected ImageMath operations. The indicated
+  13.1.0 fix was not published on PyPI at verification time; see docs/audit.md.
+
 - Video sampling defaults to two frames per second. Very brief/occluded appearances, poor-quality faces and threshold decisions can cause missed or false matches. Every sampled accepted detection is retained; displayed appearances are merged intervals.
 - Default worker limits: 2 GB per original, 64 MiB per photo for bounded decoding, 2-hour video duration and 4 GB per ZIP. Tune limits to worker RAM, disk and provider capacity. Multi-gigabyte exports require a Supabase plan/bucket limit that permits them; the free tier's file-size limits may be too small.
 - A same-site frontend/API custom-domain setup is recommended for production large-file streaming. Cross-site `vercel.app`/`onrender.com` cookies are not a reliable direct-API configuration on privacy-restricting browsers. Without custom domains, use the same-origin rewrite and explicitly test your Vercel plan's streaming limits.
@@ -22,6 +27,12 @@ The source contains real inference, enrollment, Drive synchronization/delivery, 
 
 ## Build/resource constraints
 
-The development Cloud machine uses a small rootless Docker VFS filesystem. Full multi-image builds may exceed that machine's capacity even when native production builds and real PostgreSQL/Redis/worker checks succeed. The final verification report records the exact Compose/image checks completed and any resource-blocked ones. CI also defines a full fresh-runner Compose check. This is not marked as a passed full-container deployment unless it actually completed.
+The previous Cloud machine's small rootless Docker VFS filesystem prevented a
+complete image build. That is a historical result, not the current machine's
+configuration. This audit runs on Windows with Docker Desktop's Linux engine;
+other existing stacks can compete for CPU, memory, disk and default ports. Use
+the configurable loopback ports without stopping unrelated projects. The current
+verification report records the exact image/Compose checks completed and any
+remaining limits. CI also defines a fresh-runner Compose check.
 
 See docs/verification.md for the final exact counts and unexecuted integration checks.

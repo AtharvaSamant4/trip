@@ -3,7 +3,8 @@ name: trip-memories
 x-app-environment: &app-environment
   APP_ENV: development
   DEMO_MODE: "false"
-  DATABASE_URL: postgresql+psycopg://trip_backend:${APP_DATABASE_PASSWORD:-not-configured}@db:5432/${POSTGRES_DB:-trip}
+  DATABASE_URL: postgresql+psycopg://trip_backend@db:5432/${POSTGRES_DB:-trip}
+  PGPASSWORD: ${APP_DATABASE_PASSWORD:-not-configured}
   REDIS_URL: redis://redis:6379/0
   TRIP_ACCESS_CODE_HASH: ${TRIP_ACCESS_CODE_HASH:-}
   ARTIFACT_ENCRYPTION_KEY: ${ARTIFACT_ENCRYPTION_KEY:-}
@@ -51,7 +52,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-trip}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-not-configured}
       POSTGRES_DB: ${POSTGRES_DB:-trip}
-    ports: ["127.0.0.1:5432:5432"]
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
     volumes: ["postgres_data:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
@@ -62,7 +63,7 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
-    ports: ["127.0.0.1:6379:6379"]
+    ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
     volumes: ["redis_data:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -74,7 +75,11 @@ services:
     image: trip-memories-api:local
     pull_policy: never
     environment:
-      MIGRATION_DATABASE_URL: postgresql://${POSTGRES_USER:-trip}:${POSTGRES_PASSWORD:-not-configured}@db:5432/${POSTGRES_DB:-trip}
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-trip}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-not-configured}
+      PGDATABASE: ${POSTGRES_DB:-trip}
       APP_DATABASE_PASSWORD: ${APP_DATABASE_PASSWORD:-}
     command: ["python", "-m", "app.cli", "local-bootstrap"]
     depends_on:
@@ -85,7 +90,7 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
-    ports: ["127.0.0.1:8002:8002"]
+    ports: ["127.0.0.1:${API_PORT:-8002}:8002"]
     command: ["python", "-m", "app.runtime", "api"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health/ready')"]
@@ -99,6 +104,12 @@ services:
     environment:
       <<: *app-environment
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.health", "worker"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     depends_on:
       api:
         condition: service_healthy
@@ -107,12 +118,24 @@ services:
   beat:
     <<: *backend
     command: ["python", "-m", "app.runtime", "beat"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.health", "beat"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
   web:
     build:
       context: ./apps/web
       args:
         BACKEND_URL: http://api:8002
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     depends_on:
       api:
         condition: service_healthy

@@ -14,7 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db import AccessSession, Artifact, Search, database_session, now
+from app.db import AccessSession, Artifact, Search, Trip, database_session, now
 from app.main import COOKIE, get_redis
 
 Db = Annotated[Session, Depends(database_session, scope="function")]
@@ -90,6 +90,7 @@ def unlock(code, request, response: Response, db, redis):
 
 
 def forget(db, row):
+    db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
     db.execute(update(Artifact).where(Artifact.session_id == row.id).values(expires_at=now()))
     db.delete(row)
     db.commit()
