@@ -13,6 +13,10 @@ import numpy as np
 from app.config import get_settings
 from app.errors import ProductError
 
+CALIBRATION_REQUIRED = (
+    "Photo search is not ready yet. Ask the trip administrator to finish recognition calibration."
+)
+
 
 def unit(vector) -> np.ndarray:
     result = np.asarray(vector, dtype=np.float32).reshape(-1)
@@ -64,11 +68,9 @@ def manifest(path: Path, verify: bool = False) -> tuple[dict, str]:
 
 def pipeline_version() -> str:
     settings = get_settings()
-    _, version = manifest(settings.model_manifest)
     if settings.similarity_threshold is None:
-        raise ProductError(
-            "threshold_unset", "Calibrate and set SIMILARITY_THRESHOLD before processing."
-        )
+        raise ProductError("threshold_unset", CALIBRATION_REQUIRED)
+    _, version = manifest(settings.model_manifest)
     config = (
         version,
         settings.similarity_threshold,

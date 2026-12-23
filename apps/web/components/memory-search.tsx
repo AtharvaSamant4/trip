@@ -121,7 +121,9 @@ export function MemorySearch() {
   const [previews, setPreviews] = useState<string[]>([]);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setErrorText] = useState("");
+  const [errorStatus, setErrorStatus] = useState<number>();
+  const [setupMessage, setSetupMessage] = useState("");
   const [results, setResults] = useState<Results | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [viewing, setViewing] = useState<Media | null>(null);
@@ -131,6 +133,16 @@ export function MemorySearch() {
   const resultRef = useRef<HTMLElement>(null);
   const privacyDialog = useRef<HTMLDialogElement>(null);
   const viewerDialog = useRef<HTMLDialogElement>(null);
+
+  function setError(message: string, status?: number) {
+    setErrorText(message);
+    setErrorStatus(status);
+  }
+
+  function reportError(failure: unknown) {
+    const error = failure as Error & { status?: number };
+    setError(error.message, error.status);
+  }
 
   useEffect(() => {
     let mounted = true;
@@ -154,6 +166,7 @@ export function MemorySearch() {
         if (!mounted) return;
         setUnlocked(true);
         setDemo(data.mode === "mock");
+        setSetupMessage(data.search_setup_message || "");
         if (data.mode === "real") {
           const previous = await (await api("/searches")).json();
           if (!mounted) return;
@@ -163,7 +176,7 @@ export function MemorySearch() {
         }
       })
       .catch((failure) => {
-        if (mounted && failure.status !== 401) setError(failure.message);
+        if (mounted && failure.status !== 401) reportError(failure);
       })
       .finally(() => {
         if (mounted) setChecking(false);
@@ -195,7 +208,7 @@ export function MemorySearch() {
         }
       } catch (failure) {
         if (!stopped) {
-          setError((failure as Error).message);
+          reportError(failure);
           setResults(null);
         }
       }
@@ -229,7 +242,7 @@ export function MemorySearch() {
         }
       } catch (failure) {
         if (!stopped) {
-          setError((failure as Error).message);
+          reportError(failure);
           setExportJob(null);
         }
       }
@@ -296,12 +309,28 @@ export function MemorySearch() {
         })
       ).json();
       setDemo(access.mode === "mock");
-      if (access.mode === "real")
+      if (access.mode === "real") {
+        const session = await (await api("/session")).json();
+        setSetupMessage(session.search_setup_message || "");
         setHistory((await (await api("/searches")).json()).items);
+      } else setSetupMessage("");
       setUnlocked(true);
       setCode("");
     } catch (failure) {
-      setError((failure as Error).message);
+      reportError(failure);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkSetup() {
+    setBusy(true);
+    setError("");
+    try {
+      const session = await (await api("/session")).json();
+      setSetupMessage(session.search_setup_message || "");
+    } catch (failure) {
+      reportError(failure);
     } finally {
       setBusy(false);
     }
@@ -335,7 +364,7 @@ export function MemorySearch() {
         100,
       );
     } catch (failure) {
-      setError((failure as Error).message);
+      reportError(failure);
     } finally {
       setBusy(false);
     }
@@ -361,7 +390,7 @@ export function MemorySearch() {
         setNotice("Your demo ZIP is ready. These are synthetic illustrations.");
       } else setExportJob(await response.json());
     } catch (failure) {
-      setError((failure as Error).message);
+      reportError(failure);
     } finally {
       setBusy(false);
     }
@@ -387,7 +416,7 @@ export function MemorySearch() {
           : "Your session and search records have been deleted. Temporary uploads and exports are queued for removal.",
       );
     } catch (failure) {
-      setError((failure as Error).message);
+      reportError(failure);
     } finally {
       setBusy(false);
     }
@@ -598,6 +627,24 @@ export function MemorySearch() {
                   up for.
                 </p>
               </form>
+            ) : setupMessage ? (
+              <div role="status">
+                <span className="large-icon">
+                  <Images size={24} strokeWidth={1.4} />
+                </span>
+                <h3>Search is being prepared.</h3>
+                <p>{setupMessage}</p>
+                <button
+                  className="primary-button full"
+                  onClick={checkSetup}
+                  disabled={busy}
+                >
+                  {busy ? "Checking setup…" : "Check again"}
+                </button>
+                <p className="card-footnote">
+                  You can add your photos when search is ready.
+                </p>
+              </div>
             ) : (
               <form onSubmit={search}>
                 <h3>Let&apos;s start with you.</h3>
@@ -753,7 +800,7 @@ export function MemorySearch() {
                   setSelected(new Set());
                   setExportJob(null);
                 } catch (failure) {
-                  setError((failure as Error).message);
+                  reportError(failure);
                 }
               }}
             >
@@ -813,16 +860,18 @@ export function MemorySearch() {
           {error && (
             <p className="error" role="alert">
               {error}{" "}
-              <button
-                onClick={() => {
-                  setUnlocked(false);
-                  setResults(null);
-                  setError("");
-                  scrollToSearch();
-                }}
-              >
-                Re-enter code
-              </button>
+              {errorStatus === 401 && (
+                <button
+                  onClick={() => {
+                    setUnlocked(false);
+                    setResults(null);
+                    setError("");
+                    scrollToSearch();
+                  }}
+                >
+                  Re-enter code
+                </button>
+              )}
             </p>
           )}
           {notice && <p className="notice">{notice}</p>}

@@ -4,6 +4,83 @@ import path from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
+test("missing calibration blocks photos before upload and can be checked again", async ({
+  page,
+}) => {
+  let unlocked = false;
+  let calibrated = false;
+  let uploads = 0;
+  const message =
+    "Photo search is not ready yet. Ask the trip administrator to finish recognition calibration.";
+  await page.route("**/api/v1/**", (route) => {
+    const endpoint = new URL(route.request().url()).pathname;
+    if (endpoint.endsWith("/info"))
+      return route.fulfill({ json: { title: "Private trip", mode: "real" } });
+    if (endpoint.endsWith("/access")) {
+      unlocked = true;
+      return route.fulfill({ status: 201, json: { mode: "real" } });
+    }
+    if (endpoint.endsWith("/session"))
+      return route.fulfill({
+        status: unlocked ? 200 : 401,
+        json: {
+          mode: "real",
+          search_setup_message: calibrated ? null : message,
+        },
+      });
+    if (route.request().method() === "POST") uploads++;
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.goto("/");
+  await page.getByLabel("Trip access code").fill("private-test-code");
+  await page.getByRole("button", { name: "Open our album" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Search is being prepared." }),
+  ).toBeVisible();
+  await expect(page.getByText(message)).toBeVisible();
+  await expect(page.getByLabel("Upload reference photos")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Re-enter code" })).toHaveCount(
+    0,
+  );
+  await page.reload();
+  await expect(page.getByText(message)).toBeVisible();
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByLabel("Upload reference photos")).toHaveCount(0);
+  calibrated = true;
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByLabel("Upload reference photos")).toBeAttached();
+  expect(uploads).toBe(0);
+});
+
+test("expired upload session offers code entry", async ({ page }) => {
+  await page.route("**/api/v1/**", (route) => {
+    const endpoint = new URL(route.request().url()).pathname;
+    if (endpoint.endsWith("/info"))
+      return route.fulfill({ json: { title: "Private trip", mode: "real" } });
+    if (endpoint.endsWith("/session"))
+      return route.fulfill({ json: { mode: "real" } });
+    if (route.request().method() === "POST")
+      return route.fulfill({
+        status: 401,
+        json: { detail: "Your session expired." },
+      });
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.goto("/");
+  await page
+    .getByLabel("Upload reference photos")
+    .setInputFiles(
+      path.join(__dirname, "../../api/tests/fixtures/synthetic-pair.png"),
+    );
+  await page.getByRole("checkbox", { name: /I consent/ }).check();
+  await page.getByRole("button", { name: "Find my photos & videos" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Your session expired." }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Re-enter code" }).click();
+  await expect(page.getByLabel("Trip access code")).toBeVisible();
+});
+
 test("real-mode upload, measured progress, photo/video results, seek, selection and export", async ({
   page,
 }) => {
@@ -270,5 +347,8 @@ test("real-mode empty and failed searches provide recovery controls", async ({
   await expect(
     page.getByRole("alert").filter({ hasText: "Use a sharper reference" }),
   ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Re-enter code" })).toHaveCount(
+    0,
+  );
   expect(searches).toBeGreaterThan(0);
 });

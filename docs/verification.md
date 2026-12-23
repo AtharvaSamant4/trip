@@ -6,10 +6,10 @@ This report records the current audit on the Windows workspace and Docker Deskto
 | --- | --- |
 | Fresh Python dependency installation | Passed with Python 3.12 and uv 0.13.9; updated lockfile installs Pillow 13.0.0 and cryptography 51.0.1 |
 | Python lockfile validation | Passed; 77 resolved packages |
-| Backend with actual PostgreSQL/pgvector, restricted runtime login, Redis/Celery, YuNet/SFace and FFmpeg | **38 passed, 3 skipped**, 189.22 seconds, after dependency updates |
+| Backend with actual PostgreSQL/pgvector, restricted runtime login, Redis/Celery, YuNet/SFace and FFmpeg | **39 passed, 3 skipped**, 175.04 seconds, including the missing-calibration follow-up |
 | Native SQLite/real-model suite after dependency refresh, before the two new portability/health unit cases | **32 passed, 7 skipped**, 55.98 seconds; the extra skips were PostgreSQL and worker integrations subsequently exercised above |
-| Desktop and mobile Chromium Playwright | **8 passed**, 1.7 minutes, final source, one worker, port 3301 |
-| Next.js native optimized production build | Passed |
+| Desktop and mobile Chromium Playwright | **12 passed**, 1.8 minutes, including missing-calibration and expired-session recovery, one worker, port 3301 |
+| Next.js optimized production build | Passed natively in the original audit and in the rebuilt production image for the calibration follow-up |
 | Final-source TypeScript | Passed |
 | Ruff lint / format | Passed; 39 Python application/test files formatted |
 | Changed frontend Prettier / Git whitespace | Passed |
@@ -18,9 +18,9 @@ This report records the current audit on the Windows workspace and Docker Deskto
 | Python dependency advisory scan | 1 remaining upstream Pillow advisory; not suppressed; see below |
 | Migrations 001â€“003 and database/verify.sql | Passed against the dedicated actual PostgreSQL test database |
 | Docker Compose configuration | Passed |
-| Final API and frontend Docker builds / complete Compose startup | Passed both final image builds and complete `up -d --build --wait --wait-timeout 1200`; all six long-running services healthy; migrations exited successfully. Licensed model cache prefilled explicitly as described below |
+| Final API and frontend Docker builds / complete Compose startup | Passed `compose build api web`, then `compose up -d --no-build --wait --wait-timeout 600` for the calibration follow-up; all six long-running services healthy; migrations exited successfully. Licensed model cache prefilled explicitly as described below |
 | Actual HTTP proxy / cookie / session deletion | Passed against the actual standalone frontend and real API, including cookie, history, deletion and subsequent 401 |
-| Actual browser against the running application | Passed actual code entry, real API session, search controls, privacy and deletion; screenshot visually inspected |
+| Actual browser against the running application | Passed actual code entry, real API calibration preflight, no premature upload prompt or code re-entry, check-again control, privacy and session deletion; screenshot visually inspected |
 | Worker/reconciler restart health | Passed worker/reconciler restart, new reconciler heartbeat and all three worker pools responding online |
 | Private source archive | Generated from committed source only; verified private environment files, weights, caches, runtime data and private-key blocks are excluded |
 
@@ -44,6 +44,7 @@ absence of owner credentials from the runtime environment were checked.
 - Actual YuNet detection and SFace recognition with generated fictional identities, multiple-face/quality rejection, normalized matching, and actual PostgreSQL vector storage. These are functional checks, not accuracy calibration for real participants.
 - Real FFmpeg sampling, MP4/MOV indexing, compatible playback, appearance intervals, protected whole originals/ranges, byte-exact ZIP entries and clips, using controlled Drive transport. This is explicitly not a live Google provider test.
 - New regression coverage verifies model IDs across Windows/Linux JSON formatting, process-generation health heartbeats, thumbnail cleanup during long video processing, session-revoked derivative streams, suffix ranges and HEAD, publication checks after cached validation, and recovery after a committed result exhausts its final lease attempt.
+- The missing-calibration follow-up verifies authenticated session preflight, rejection before staging/job creation, and a configured zero threshold being distinct from an absent value. The browser explains unfinished setup before requesting references; only HTTP 401 errors offer code re-entry. Recognition remains blocked until the operator calibrates with consenting examples.
 - Actual restricted role/RLS/grants and DDL/migration-write denial; concurrent claims, stale tokens, lease recovery, retry backoff and exhaustion; actual Redis/Celery delivery and encrypted-upload deletion.
 - Desktop/mobile browser consent/upload/progress, camera-picker fallback, failures/empty results, video seeking, selection, downloads and deletion. The automated browser suite uses controlled API responses. The separate live local check above uses the actual HTTP frontend/API.
 

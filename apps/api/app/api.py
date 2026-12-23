@@ -30,7 +30,7 @@ from app.delivery import artifact_file, original
 from app.errors import ProductError
 from app.jobs import enqueue
 from app.main import COOKIE, BodyLimitMiddleware
-from app.services.faces import manifest, pipeline_version
+from app.services.faces import CALIBRATION_REQUIRED, manifest, pipeline_version
 from app.services.images import decode_image
 from app.services.storage import stage, store
 
@@ -145,7 +145,14 @@ def create_product_app():
             .select_from(Job)
             .where(Job.kind == "index", Job.status.in_(["pending", "running"]))
         )
-        return {"expires_at": visitor.expires_at, "mode": "real", "album_indexing": indexing}
+        return {
+            "expires_at": visitor.expires_at,
+            "mode": "real",
+            "album_indexing": indexing,
+            "search_setup_message": (
+                CALIBRATION_REQUIRED if settings.similarity_threshold is None else None
+            ),
+        }
 
     @app.delete("/api/v1/session", status_code=204)
     def delete_session(visitor: Visitor, db: Db, response: Response):

@@ -86,11 +86,20 @@ uv run --project apps/api python -m app.calibrate /private/pairs.json \
   --consented --thresholds 0.3 0.4 0.5 0.6 --report /private/calibration.csv
 ```
 
-Those numbers are evaluation candidates, not recommended universal thresholds. Review same-person/different-person errors using held-out consenting trip examples, select your threshold and `IDENTITY_MARGIN`, then set them in `.env` and restart:
+Those numbers are evaluation candidates, not recommended universal thresholds. Include both `"same":true` and `"same":false` pairs, with exactly one clear face per reference image. Review same-person/different-person errors using held-out consenting trip examples, select your threshold and `IDENTITY_MARGIN`, then set them in `.env` and recreate the backend services so the changed environment is loaded:
 
 ```sh
-docker compose up -d api worker beat
+docker compose up -d --force-recreate --wait api worker beat
 ```
+
+If the browser reports that recognition calibration is unfinished (older builds
+display `Calibrate and set SIMILARITY_THRESHOLD before processing`), the access
+code was accepted. Re-entering it does not complete setup. With no consenting
+calibration data, leave the threshold unset; the application now explains this
+before requesting a selfie. After calibration, configure private Drive access,
+enroll consenting participants and finish indexing as described below. A healthy
+HTTP service alone does not mean the album is ready for face searches. Use
+**Check again** in the browser after the administrator updates configuration.
 
 ### Enroll the eight participants — consent required
 

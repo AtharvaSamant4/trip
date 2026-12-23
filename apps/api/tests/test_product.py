@@ -175,6 +175,32 @@ def test_production_access_hash_and_rate_limit(product, monkeypatch):
     assert product.client.post("/api/v1/access", json={"code": "bad"}).status_code == 429
 
 
+def test_missing_calibration_preflight_and_upload_rejection(product, monkeypatch):
+    from sqlalchemy import func
+
+    from app.services.faces import CALIBRATION_REQUIRED
+
+    monkeypatch.setattr(get_settings(), "similarity_threshold", None)
+    assert product.client.get("/api/v1/session").status_code == 401
+    unlock(product.client)
+    response = product.client.get("/api/v1/session")
+    assert response.status_code == 200
+    assert response.json()["search_setup_message"] == CALIBRATION_REQUIRED
+    response = product.client.post(
+        "/api/v1/searches",
+        files={"references": ("reference.png", png(), "image/png")},
+        data={"consent": "true"},
+    )
+    assert response.status_code == 422
+    assert response.json() == {"code": "threshold_unset", "detail": CALIBRATION_REQUIRED}
+    with product.factory() as db:
+        for table in (Search, Artifact, Job):
+            assert db.scalar(select(func.count()).select_from(table)) == 0
+    # Zero is a configured threshold, not an absent value.
+    monkeypatch.setattr(get_settings(), "similarity_threshold", 0.0)
+    assert product.client.get("/api/v1/session").json()["search_setup_message"] is None
+
+
 def test_artifact_ranges_head_and_revoked_stream(product):
     import asyncio
 

@@ -49,7 +49,7 @@ docker compose exec -T api python -m app.cli status
 docker compose exec -T api python -m app.cli sync
 ```
 
-`SIMILARITY_THRESHOLD` has no universal default. Set it after evaluating consenting samples using `python -m app.calibrate`; the model guide explains the process. Restart API/worker/reconciler after changing configuration, re-enroll when the recognizer changes, and run `index --rebuild` after a pipeline change. The browser returns actual indexed matches, including empty results, not fixtures.
+`SIMILARITY_THRESHOLD` has no universal default. Set it after evaluating consenting samples using `python -m app.calibrate`; [the calibration guide](MODEL_LICENSES.md#threshold-calibration) explains the process. While it is unset, visitors see **Search is being prepared** before being asked for photos. After editing `.env`, run `docker compose up -d --force-recreate --wait api worker beat` to load the changed environment, re-enroll when the recognizer changes, and run `index --rebuild` after a pipeline change. The browser returns actual indexed matches, including empty results, not fixtures.
 
 ## Implemented behavior
 
