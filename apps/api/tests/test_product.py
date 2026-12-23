@@ -376,6 +376,95 @@ def test_concurrent_video_claims_preserve_photo_capacity_without_spending_retrie
     assert claim(deferred)  # No pending photos: all slots may process videos.
 
 
+@pytest.mark.parametrize("source_change", ["none", "resume", "publish"])
+def test_legacy_scan_checkpoint_restarts_before_marking_newly_supported_raw_deleted(
+    product, monkeypatch, source_change
+):
+    from app import processing
+    from app.jobs import enqueue, run
+
+    calls = []
+
+    def page(_, folder, token):
+        calls.append((folder, token))
+        return {
+            "files": [
+                {
+                    "id": "raw-original",
+                    "name": "original.dng",
+                    "mimeType": "application/octet-stream",
+                    "version": "1",
+                    "modifiedTime": "2026-12-15T00:00:00Z",
+                    "size": "100",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(
+        processing,
+        "Drive",
+        lambda: SimpleNamespace(page=lambda folder, token: page(None, folder, token)),
+    )
+    monkeypatch.setattr(processing, "pipeline_version", lambda: "fixture")
+    if source_change == "publish":
+        from app.jobs import Context
+
+        original = Context.fence
+        checks = 0
+
+        def change_before_publish(ctx, db, epoch=None):
+            nonlocal checks
+            trip = original(ctx, db, epoch)
+            checks += 1
+            if checks == 2:
+                trip.drive_folder_id = "changed-root"
+                db.flush()
+            return trip
+
+        monkeypatch.setattr(Context, "fence", change_before_publish)
+    with product.factory() as db:
+        db.get(Trip, True).drive_folder_id = "changed-root" if source_change == "resume" else "root"
+        media = Media(
+            id=uuid.uuid4(),
+            drive_file_id="raw-original",
+            filename="original.dng",
+            mime_type="image/DNG",
+            kind="photo",
+            drive_version="1",
+            seen_generation="old",
+        )
+        db.add(media)
+        job = enqueue(
+            db,
+            "sync",
+            "legacy-checkpoint",
+            {
+                "scan": {
+                    "root": "root",
+                    "generation": "legacy",
+                    "folders": [],
+                    "visited": ["root"],
+                    "count": 0,
+                }
+            },
+        )
+        db.commit()
+        identity = job.id
+    run(str(identity))
+    assert calls == ([] if source_change == "resume" else [("root", None)])
+    with product.factory() as db:
+        media = db.scalar(select(Media).where(Media.drive_file_id == "raw-original"))
+        job = db.get(Job, identity)
+        if source_change != "none":
+            assert job.status == "failed" and job.last_error_code == "source_changed"
+            assert media.deleted_at is None and db.get(Trip, True).sync_generation is None
+            return
+        assert job.status == "succeeded" and job.progress == 1
+        assert job.payload["scan"]["schema"] == processing.SOURCE_SCAN_VERSION
+        assert media.mime_type == "image/x-adobe-dng" and media.deleted_at is None
+        assert media.seen_generation == db.get(Trip, True).sync_generation
+
+
 def test_direct_consent_and_single_selfie_required(direct_product):
     p = direct_product
     p.client.post("/api/v1/session")

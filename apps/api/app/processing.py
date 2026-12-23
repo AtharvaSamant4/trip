@@ -39,6 +39,10 @@ from app.services.media_types import media_mime
 from app.services.storage import read_reference, store
 from app.services.video import frames, intervals, needs_playback, probe, transcode
 
+# Bump when discovery/classification semantics change. Old checkpoints may have
+# skipped newly supported originals; completing them would mark those deleted.
+SOURCE_SCAN_VERSION = 2
+
 
 def temporary(ctx=None):
     root = get_settings().work_dir
@@ -218,13 +222,20 @@ def sync_drive(ctx, payload):
         if not trip or not trip.drive_folder_id:
             raise ProductError("drive_folder", "Configure the source Drive folder first.")
         root = trip.drive_folder_id
-        checkpoint = payload.get("scan") or {
-            "generation": uuid.uuid4().hex,
-            "folders": [{"id": root, "token": None}],
-            "visited": [root],
-            "count": 0,
-            "root": root,
-        }
+        checkpoint = payload.get("scan")
+        if checkpoint and checkpoint.get("root") != root:
+            raise ProductError(
+                "source_changed", "The Drive source changed. Start a new synchronization."
+            )
+        if not checkpoint or checkpoint.get("schema") != SOURCE_SCAN_VERSION:
+            checkpoint = {
+                "schema": SOURCE_SCAN_VERSION,
+                "generation": uuid.uuid4().hex,
+                "folders": [{"id": root, "token": None}],
+                "visited": [root],
+                "count": 0,
+                "root": root,
+            }
     if checkpoint["root"] != root:
         raise ProductError(
             "source_changed", "The Drive source changed. Start a new synchronization."
@@ -331,6 +342,10 @@ def sync_drive(ctx, payload):
             db.commit()  # Checkpoint and imported page commit atomically.
     with get_db() as db:
         trip = ctx.fence(db)
+        if trip.drive_folder_id != root:
+            raise ProductError(
+                "source_changed", "The Drive source changed before scan publication."
+            )
         for media in db.scalars(
             select(Media).where(
                 or_(
