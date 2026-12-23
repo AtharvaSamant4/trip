@@ -8,6 +8,7 @@ import hashlib
 import json
 import mimetypes
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC
@@ -19,6 +20,7 @@ from urllib.parse import urlparse
 import requests
 
 from app.errors import ProductError
+from app.services.media_types import media_mime
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 DOWNLOAD = "https://drive.usercontent.google.com/download"
@@ -196,7 +198,7 @@ class PublicDrive:
                 return {
                     "id": file_id,
                     "name": name,
-                    "mimeType": mime,
+                    "mimeType": media_mime(name, mime),
                     "size": str(size),
                     "modifiedTime": modified,
                     "version": f"public:{validator}",
@@ -233,9 +235,17 @@ class PublicDrive:
         def metadata(row):
             if row["mimeType"] == FOLDER_MIME:
                 return row
-            value = self.stat(row["id"])
-            value["parents"] = [folder_id]
-            return value
+            for attempt in range(3):
+                try:
+                    value = self.stat(row["id"])
+                    value["parents"] = [folder_id]
+                    return value
+                except ProductError as error:
+                    if not error.retryable or attempt == 2:
+                        raise
+                    # A transient file request should not consume an entire
+                    # multi-thousand-file scan's durable retry budget.
+                    time.sleep(2**attempt)
 
         with ThreadPoolExecutor(max_workers=3) as executor:
             files = list(executor.map(metadata, selected))

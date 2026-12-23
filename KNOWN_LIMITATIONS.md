@@ -3,7 +3,8 @@
 ## Current default direct mode
 
 - No visitor enrollment/review/login is required. The source must still be processed once before quick selfie queries. Large nested photo/video collections may take hours; partial searches stay labeled and need a fresh selfie to include later files because query vectors are not retained.
-- SFace defaults to OpenCV's published 0.363 cosine operating point, not trip-specific calibration. False matches/misses are possible. Video sampling, quality filters, occlusion and small faces prevent a promise of every appearance.
+- SFace defaults to a stricter application cutoff of 0.5 cosine after a reported false match at 0.4293 passed the former 0.363 cutoff. This is not trip-specific calibration: it reduces marginal matches and may exclude valid ones. Video sampling, quality filters, occlusion and small faces prevent a promise of every appearance.
+- DNG originals are discovered even with generic download MIME types and decoded with LibRaw. RAW decoding is bounded to 30 MP / the existing 64 MiB photo limit. Unsupported or oversized media must remain visible as failed preparation, not counted as searchable.
 - Public-link Drive is supported without Google credentials, but originals remain accessible outside the app. Google quotas, HTML changes, restrictions and weaker HTTP source validators can interrupt this adapter. Authenticated private Drive and private Supabase integration tests still need dedicated credentials.
 - Group withdrawal purges the complete unnamed index; identifying and deleting just one person's unnamed source embeddings is not implemented. Restart does not reverse withdrawal.
 - ZIP/original/video limits and scratch space remain finite (defaults: 4 GB ZIP contents, 2 GB original, 2-hour video). Large selections need splitting or deliberate capacity/limit changes.

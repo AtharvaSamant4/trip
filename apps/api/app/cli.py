@@ -369,6 +369,24 @@ def sync():
 
 
 @cli.command()
+def audit_source():
+    """Compare every accessible nested source folder with the inventory, read-only."""
+    from app.services.drive import Drive
+    from app.source_audit import audit_source as audit
+
+    with get_db() as db:
+        trip = db.get(Trip, True)
+        if not trip or not trip.drive_folder_id:
+            raise typer.BadParameter("Configure the source folder first.")
+        root = trip.drive_folder_id
+        known = set(db.scalars(select(Media.drive_file_id).where(Media.deleted_at.is_(None))))
+    report = audit(Drive(), root, known)
+    typer.echo(json.dumps(report, indent=2))
+    if not report["complete"]:
+        raise typer.Exit(1)
+
+
+@cli.command()
 def index(kind: str = "all", rebuild: bool = False):
     """Queue photo/video indexing; --rebuild creates a new epoch and invalidates old searches."""
     from app.privacy import invalidate_sessions, schedule_indexes

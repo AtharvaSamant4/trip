@@ -37,6 +37,10 @@ test("open album creates a session automatically and accepts one consented selfi
           album: {
             total: 12,
             ready,
+            by_kind: {
+              photo: { ready: 9, total: 10 },
+              video: { ready: 1, total: 2 },
+            },
             failed: 0,
             syncing: ready !== 12,
             indexing: 12 - ready,
@@ -81,6 +85,9 @@ test("open album creates a session automatically and accepts one consented selfi
     page.getByRole("status").filter({ hasText: "10 of 12 files ready" }),
   ).toBeVisible();
   const picker = page.getByLabel("Upload reference photos");
+  await expect(
+    page.getByText("Photos: 9 of 10 · Videos: 1 of 2"),
+  ).toBeVisible();
   await expect(picker).not.toHaveAttribute("multiple");
   await picker.setInputFiles(
     path.join(__dirname, "../../api/tests/fixtures/synthetic-pair.png"),

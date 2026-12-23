@@ -106,6 +106,8 @@ def test_public_metadata_fences_changes_and_rejects_missing_modification_time(mo
     monkeypatch.setattr(drive, "response", response)
     first = drive.stat("test-photo")
     assert first["mimeType"].startswith("image/") and first["size"] == "1200"
+    headers["Content-Disposition"] = 'attachment; filename="photo.DNG"'
+    assert drive.stat("test-photo")["mimeType"] == "image/x-adobe-dng"
     headers["Content-Range"] = "bytes 0-0/1201"
     assert drive.stat("test-photo")["version"] != first["version"]
     headers.pop("Last-Modified")
@@ -126,3 +128,35 @@ def test_public_access_or_changed_markup_is_never_an_empty_folder(monkeypatch):
         '<form id="download-form" action="https://evil.example/download"><input name="id" value="test-photo"><input name="confirm" value="yes"></form>'
     )
     assert not page.confirmation
+
+
+def test_public_page_retries_transient_metadata_and_never_skips_a_failed_file(monkeypatch):
+    drive, calls = PublicDrive(), []
+    monkeypatch.setattr(
+        drive,
+        "folder",
+        lambda _: (
+            "Trip",
+            [{"id": "photo", "name": "a.jpg", "mimeType": "application/octet-stream"}],
+        ),
+    )
+    monkeypatch.setattr("app.services.public_drive.time.sleep", lambda _: None)
+
+    def stat(identity):
+        calls.append(identity)
+        if len(calls) < 3:
+            raise ProductError("public_drive_unavailable", "Transient", True)
+        return {"id": identity, "mimeType": "image/jpeg"}
+
+    monkeypatch.setattr(drive, "stat", stat)
+    assert len(drive.page("root")["files"]) == 1 and len(calls) == 3
+    calls.clear()
+    monkeypatch.setattr(
+        drive,
+        "stat",
+        lambda _: (_ for _ in ()).throw(
+            ProductError("public_drive_unavailable", "Unavailable", False)
+        ),
+    )
+    with pytest.raises(ProductError):
+        drive.page("root")

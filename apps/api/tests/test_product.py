@@ -121,6 +121,7 @@ def direct_product(product, monkeypatch):
     monkeypatch.setattr(routes, "search_threshold", lambda: 0.5)
     monkeypatch.setattr(direct_search, "pipeline_version", lambda: "direct-fixture")
     monkeypatch.setattr(direct_search, "search_threshold", lambda: 0.5)
+    monkeypatch.setattr("app.matches.search_threshold", lambda: 0.5)
     vector = [1.0] + [0.0] * 511
     other = [0.0, 1.0] + [0.0] * 510
     model = SimpleNamespace(
@@ -251,10 +252,144 @@ def test_dispatch_bounds_import_backlog_without_starving_searches(product, monke
     assert len(sent) == 4  # A second cycle must not fill the rest of Redis.
 
 
+def test_dispatch_interleaves_photos_and_videos_and_isolates_discovery(product, monkeypatch):
+    from app.jobs import dispatch, enqueue
+    from app.worker import execute_job
+
+    monkeypatch.setattr(get_settings(), "media_worker_concurrency", 2)
+    sent, kinds = [], {}
+    monkeypatch.setattr(
+        execute_job, "apply_async", lambda args, queue: sent.append((args[0], queue))
+    )
+    with product.factory() as db:
+        for kind in ("photo", "video"):
+            for index in range(12):
+                media = Media(
+                    id=uuid.uuid4(),
+                    drive_file_id=f"{kind}-{index}",
+                    filename=f"{kind}-{index}",
+                    mime_type="image/jpeg" if kind == "photo" else "video/mp4",
+                    kind=kind,
+                    drive_version="1",
+                )
+                db.add(media)
+                db.flush()
+                job = enqueue(db, "index", f"{kind}-{index}", {}, media_id=media.id)
+                kinds[str(job.id)] = kind
+        scan = enqueue(db, "sync", "recursive-scan", {})
+        db.commit()
+        scan_id = str(scan.id)
+    dispatch()
+    media = [identity for identity, queue in sent if queue == "media"]
+    assert len(media) == 6
+    assert [kinds[value] for value in media].count("photo") == 3
+    assert [kinds[value] for value in media].count("video") == 3
+    assert (scan_id, "discovery") in sent
+    dispatch()
+    assert len(sent) == 7
+
+
+def test_tightened_cutoff_retracts_old_gallery_original_and_zip(direct_product):
+    p = direct_product
+    identity = submit_direct(p)
+    with p.factory() as db:
+        search = db.get(Search, uuid.UUID(identity))
+        media = db.scalar(select(Media).where(Media.drive_file_id == "unrelated"))
+        db.add(
+            SearchResult(
+                search_id=search.id, media_id=media.id, similarity=0.4293, matching_timestamps_ms=[]
+            )
+        )
+        archive = Artifact(
+            id=uuid.uuid4(),
+            object_key=uuid.uuid4().hex,
+            kind="zip",
+            session_id=search.session_id,
+            ready=True,
+            expires_at=now() + timedelta(minutes=5),
+        )
+        db.add(archive)
+        db.flush()
+        export = DownloadJob(
+            id=uuid.uuid4(),
+            search_id=search.id,
+            kind="zip",
+            media_ids=[str(media.id)],
+            status="ready",
+            artifact_id=archive.id,
+            expires_at=now() + timedelta(minutes=5),
+        )
+        db.add(export)
+        db.commit()
+        media_id, export_id = media.id, export.id
+    base = f"/api/v1/searches/{identity}"
+    assert p.client.get(base).json()["total"] == 2
+    assert p.client.get(f"{base}/media/{media_id}").status_code == 404
+    assert (
+        p.client.post(
+            f"{base}/downloads", json={"kind": "zip", "media_ids": [str(media_id)]}
+        ).status_code
+        == 404
+    )
+    assert p.client.get(f"{base}/downloads/{export_id}").json()["status"] == "expired"
+    assert p.client.get(f"{base}/downloads/{export_id}/file").status_code == 410
+
+
+def test_concurrent_video_claims_preserve_photo_capacity_without_spending_retries(
+    product, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.jobs import claim, enqueue
+
+    monkeypatch.setattr(get_settings(), "media_worker_concurrency", 2)
+    with product.factory() as db:
+        identities = []
+        postgres = db.bind.dialect.name == "postgresql"
+        for index, kind in enumerate(("video", "video", "photo")):
+            media = Media(
+                id=uuid.uuid4(),
+                drive_file_id=f"capacity-{index}",
+                filename=f"capacity-{index}",
+                mime_type="video/mp4" if kind == "video" else "image/jpeg",
+                kind=kind,
+                drive_version="1",
+            )
+            db.add(media)
+            db.flush()
+            identities.append(enqueue(db, "index", f"capacity-{index}", {}, media_id=media.id).id)
+        db.commit()
+    if postgres:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tokens = list(pool.map(claim, identities[:2]))
+    else:
+        tokens = [claim(identity) for identity in identities[:2]]
+    assert sum(bool(token) for token in tokens) == 1
+    deferred = identities[tokens.index(None)]
+    with product.factory() as db:
+        assert db.get(Job, deferred).attempts == 0
+        assert db.get(Job, deferred).status == "pending"
+    assert claim(identities[2])
+    with product.factory() as db:
+        db.get(Job, identities[2]).status = "succeeded"
+        db.commit()
+    assert claim(deferred)  # No pending photos: all slots may process videos.
+
+
 def test_direct_consent_and_single_selfie_required(direct_product):
     p = direct_product
     p.client.post("/api/v1/session")
-    assert p.client.get("/api/v1/session").json()["search_setup_message"] is None
+    status = p.client.get("/api/v1/session").json()
+    assert status["search_setup_message"] is None
+    assert status["album"]["by_kind"] == {
+        "photo": {"ready": 2, "total": 2},
+        "video": {"ready": 1, "total": 1},
+    }
+    with p.factory() as db:
+        db.scalar(select(Media).where(Media.drive_file_id == "unrelated")).indexed_model = "old"
+        db.commit()
+    # Stale pipeline rows must not make the preparation banner overstate coverage.
+    assert p.client.get("/api/v1/session").json()["album"]["ready"] == 2
     for consent, files in (("false", 1), ("true", 2)):
         response = p.client.post(
             "/api/v1/searches",
@@ -1163,7 +1298,7 @@ def test_real_celery_delivery_and_reference_cleanup(product, monkeypatch):
                 "worker",
                 "--pool=solo",
                 "-Q",
-                "interactive,media,exports,celery",
+                "interactive,discovery,media,exports,celery",
                 "--concurrency=1",
                 "--loglevel=WARNING",
                 "--without-gossip",

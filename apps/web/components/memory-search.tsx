@@ -73,6 +73,7 @@ type Export = {
 };
 type History = { id: string; created_at: string; status: string };
 type Album = {
+  by_kind?: Record<"photo" | "video", { total: number; ready: number }>;
   scan_complete?: boolean;
   total: number;
   ready: number;
@@ -845,6 +846,14 @@ export function MemorySearch() {
                   : ""}
                 .
               </p>
+              {album.by_kind && (
+                <p>
+                  Photos: {album.by_kind.photo.ready} of{" "}
+                  {album.by_kind.photo.total}
+                  {" · "}Videos: {album.by_kind.video.ready} of{" "}
+                  {album.by_kind.video.total}
+                </p>
+              )}
               <p>
                 {album.ready
                   ? "You can search the ready files now. More matches may become available as preparation finishes; upload your selfie again to include them."

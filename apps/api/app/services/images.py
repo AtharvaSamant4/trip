@@ -21,6 +21,23 @@ def decode_image(data: bytes, reference: bool = False) -> np.ndarray:
             with Image.open(io.BytesIO(data)) as image:
                 if image.format not in {"JPEG", "PNG", "WEBP", "HEIF", "AVIF", "TIFF", "MPO"}:
                     raise ValueError()
+                if image.format == "TIFF" and 50706 in image.getexif():
+                    if reference:
+                        raise ValueError()
+                    # DNG is a TIFF container, but its CFA sensor samples need
+                    # real RAW development rather than Pillow's TIFF decoder.
+                    import rawpy
+
+                    try:
+                        with rawpy.imread(io.BytesIO(data)) as raw:
+                            if raw.sizes.width * raw.sizes.height > Image.MAX_IMAGE_PIXELS:
+                                raise ProductError(
+                                    "image_too_large", "RAW photos must be under 30 MP."
+                                )
+                            rgb = raw.postprocess(use_camera_wb=True, output_bps=8)
+                            return np.ascontiguousarray(rgb[:, :, ::-1])
+                    except rawpy.LibRawError:
+                        raise ValueError() from None
                 if reference and image.width * image.height > 20_000_000:
                     raise ProductError("image_too_large", "Reference photos must be under 20 MP.")
                 image.load()

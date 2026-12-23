@@ -1,5 +1,31 @@
 # Product verification â€” 23 December 2026
 
+## Whole-source coverage and false-match correction
+
+An independent recursive audit found **12 folders and 4,515 original media files**: **3,434 photographs and 1,081 videos**, approximately **74.26 GiB**. The earlier 4,510 count omitted five DNG photographs classified as generic binary files. Source discovery now normalizes DNG MIME types for both adapters, and real LibRaw decoding is installed through the frozen dependency lock. All five actual source DNGs decoded and completed real worker indexing. The deployed `python -m app.cli audit-source` subsequently reported **0 missing, 0 stale inventory IDs, 0 errors, complete=true**. Inventory completeness does not mean face processing is finished.
+
+The reported incorrect photograph had a stored cosine score of **0.4293**, above the old 0.363 pair-verification baseline. The direct SFace application default is now **0.5**, enforced for existing gallery/original/ZIP authorization as well as new queries. This rejects that stored score, but is **not trip-calibrated**, can exclude valid matches and does not establish general recognition accuracy. The visitor's retired selfie/query vector was not recovered or reused.
+
+Face preprocessing now assesses original-pixel face size, aligns from original pixels, normalizes blur measurement and merges two bounded detector scales. Video sampling preserves ordinary 4K detail. A new actual FFmpeg/model regression initially exposed a missing second face caused by resolution-dependent blur rejection; it passes after the correction. The changed pipeline automatically schedules a full reprocess. Discovery has a separate pool; photo/video dispatch is interleaved and concurrent video claims reserve photo capacity while photos wait. The local index pool uses three slots after checking Docker resource headroom. Private maintenance repaired the five verified missing source records and queued genuine index jobs; no fabricated recognition results were inserted.
+
+| Final check | Actual result |
+| --- | --- |
+| Frozen Python dependency installation | Passed native frozen sync; clean Docker virtualenv installed **70 runtime packages**, including rawpy 0.26.1 |
+| Final backend suite: restricted PostgreSQL/pgvector, Redis/Celery, installed YuNet/SFace, real FFmpeg/MP4/MOV | **60 passed, 3 skipped**, **145.70 seconds** |
+| Desktop/mobile Chromium | **14 passed**, **3.3 minutes**, including the separate photo/video preparation counters |
+| Ruff, TypeScript and Git whitespace | Passed |
+| Production API/frontend images and full Compose startup | Passed; six long-running services healthy, migration service exited successfully; existing volumes retained |
+| Populated trip schema and restricted grants | Read-only `database/verify.sql` and migration 001–005 assertions passed |
+| Actual public Drive coverage | Both native and deployed-container audits traversed all **12 folders**, found **4,515 media**, and reported zero inventory differences/errors |
+| Actual source photo journey | HTTP/Next proxy + real models + PostgreSQL + Celery search, JPEG preview, original **206** range, unchanged individual bytes, async ZIP byte equality, cross-session **404** and deletion **401** passed; final measured prepared-file query took **5.02 seconds**, returning four matches |
+| Actual browser journey | Automatic session, one-image consent, real matching gallery, decoded source photo viewer and session deletion passed at phone viewport; final-image run **3.73 seconds** from submission to gallery (earlier run 2.87 seconds) |
+| Actual RAW processing | All five original DNGs decoded and were published by real index jobs; attempts to derive accepted single-face query crops from these particular files did not succeed, so positive person retrieval on these RAW samples is not claimed |
+| Recovery and fairness | Main ledger recovered after controlled worker restarts; no new-pipeline terminal failures at observation. A real PostgreSQL concurrent-claim test verifies video deferral preserves photo capacity and does not spend retry attempts |
+
+The full album is still processing in the background; this report does **not** claim all 4,515 files are searchable. Live photo/video counters use the corrected pipeline and will rise as preparation finishes. A fresh selfie is needed to include newly prepared files. The live positive check used a temporary reference derived from a consented source photograph; it verifies plumbing and source consistency, not independent visitor-selfie accuracy. Source-video identity accuracy, physical iOS/Android camera behavior and complete-album latency remain unverified. The three skips are separately licensed ArcFace weights, credentialed private Drive and private Supabase resources. Public-link Drive checks are real and do not validate those credentialed integrations. No cloud deployment is claimed.
+
+The following sections are historical verification records, superseded where noted above.
+
 ## Open, one-selfie flow follow-up
 
 The default application now creates anonymous sessions automatically and compares one consented selfie directly with the unnamed, prepared album index. No visitor code, enrollment, reference collection or administrator review is required. Code commit: `15347f9`. The previous enrolled mode remains an explicit compatibility option. Current startup instructions are in [direct-flow.md](direct-flow.md).

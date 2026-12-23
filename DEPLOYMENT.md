@@ -1,6 +1,6 @@
 # Run and deploy Trip Memories
 
-**Use [docs/direct-flow.md](docs/direct-flow.md) for the default open, one-selfie flow.** Startup now initializes, imports and indexes automatically after explicit group consent. No visitor code, enrollment, or administrator approval is required. Direct SFace uses the published operating point when the threshold is empty.
+**Use [docs/direct-flow.md](docs/direct-flow.md) for the default open, one-selfie flow.** Startup now initializes, imports and indexes automatically after explicit group consent. No visitor code, enrollment, or administrator approval is required. Direct SFace uses the application's stricter 0.5 cutoff when the threshold is empty; it is not a calibrated accuracy guarantee.
 
 The enrollment/code/calibration sections below are retained for **legacy mode only** (`RECOGNITION_MODE=enrolled`, `OPEN_ACCESS=false`; setup helper `--legacy-enrollment`). Provider configuration, restricted roles, storage, HTTPS and integration-test details still apply. Production on a single persistent host may use shared local artifacts; distributed/ephemeral Render services require shared private Supabase Storage. The default Compose environment is development; override `APP_ENV`/secure cookies/origins for internet production.
 

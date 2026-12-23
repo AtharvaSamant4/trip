@@ -31,6 +31,7 @@ from app.delivery import artifact_file, original
 from app.errors import ProductError
 from app.jobs import enqueue
 from app.main import COOKIE, BodyLimitMiddleware
+from app.matches import media_for_search
 from app.services.faces import CALIBRATION_REQUIRED, manifest, pipeline_version, search_threshold
 from app.services.images import decode_image
 from app.services.storage import stage, store
@@ -121,6 +122,34 @@ def create_product_app():
             ) from None
         return {"status": "ready", "recognition": "real"}
 
+    def counts_by_kind(db, trip):
+        by_kind = {}
+        for kind in ("photo", "video"):
+            ready = (
+                select(func.count())
+                .select_from(Media)
+                .where(Media.deleted_at.is_(None), Media.kind == kind, Media.status == "ready")
+            )
+            if settings.recognition_mode == "direct":
+                try:
+                    version = pipeline_version()
+                except ProductError:
+                    version = "unconfigured"
+                ready = ready.where(
+                    Media.indexed_epoch == (trip.consent_epoch if trip else -1),
+                    Media.indexed_model == version,
+                    Media.indexed_version == Media.drive_version,
+                )
+            by_kind[kind] = {
+                "total": db.scalar(
+                    select(func.count())
+                    .select_from(Media)
+                    .where(Media.deleted_at.is_(None), Media.kind == kind)
+                ),
+                "ready": db.scalar(ready),
+            }
+        return by_kind
+
     @app.get("/api/v1/info")
     def info(db: Db):
         trip = db.get(Trip, True)
@@ -177,6 +206,8 @@ def create_product_app():
             )
         )
         trip = db.get(Trip, True)
+        by_kind = counts_by_kind(db, trip)
+        current_ready = sum(value["ready"] for value in by_kind.values())
         return {
             "expires_at": visitor.expires_at,
             "mode": "real",
@@ -188,7 +219,8 @@ def create_product_app():
             ),
             "album": {
                 "total": sum(counts.values()),
-                "ready": counts.get("ready", 0),
+                "ready": current_ready,
+                "by_kind": by_kind,
                 "failed": counts.get("failed", 0),
                 "syncing": syncing,
                 "scan_complete": bool(trip and trip.sync_generation),
@@ -356,17 +388,7 @@ def create_product_app():
         }
 
     def available_media(db, search):
-        return (
-            select(Media)
-            .join(SearchResult)
-            .where(
-                SearchResult.search_id == search.id,
-                Media.deleted_at.is_(None),
-                Media.status == "ready",
-                Media.indexed_epoch == search.epoch,
-                Media.indexed_version == Media.drive_version,
-            )
-        )
+        return media_for_search(search)
 
     @app.get("/api/v1/searches/{search_id}")
     def results(
@@ -386,19 +408,9 @@ def create_product_app():
                 .limit(limit_count)
             )
         )
+        available = available_media(db, search).subquery()
         counts = dict(
-            db.execute(
-                select(Media.kind, func.count())
-                .join(SearchResult)
-                .where(
-                    SearchResult.search_id == search.id,
-                    Media.deleted_at.is_(None),
-                    Media.status == "ready",
-                    Media.indexed_epoch == search.epoch,
-                    Media.indexed_version == Media.drive_version,
-                )
-                .group_by(Media.kind)
-            ).all()
+            db.execute(select(available.c.kind, func.count()).group_by(available.c.kind)).all()
         )
         participant = db.get(Participant, search.participant_id) if search.participant_id else None
         times = dict(
@@ -567,7 +579,7 @@ def create_product_app():
 
     @app.get("/api/v1/searches/{search_id}/downloads/{export_id}")
     def export_status(search_id: uuid.UUID, export_id: uuid.UUID, visitor: Visitor, db: Db):
-        owned_search(search_id, db, visitor.id)
+        search = owned_search(search_id, db, visitor.id)
         row = db.scalar(
             select(DownloadJob).where(
                 DownloadJob.id == export_id, DownloadJob.search_id == search_id
@@ -575,11 +587,14 @@ def create_product_app():
         )
         if not row:
             raise HTTPException(404, "Export not found.")
-        expired = row.expires_at.replace(tzinfo=now().tzinfo) <= now()
+        allowed = set(db.scalars(available_media(db, search).with_only_columns(Media.id)))
+        expired = row.expires_at.replace(tzinfo=now().tzinfo) <= now() or any(
+            uuid.UUID(value) not in allowed for value in row.media_ids
+        )
         return {
             "id": row.id,
             "status": "expired" if expired else row.status,
-            "progress": job_json(db.get(Job, row.job_id)),
+            "progress": job_json(db.get(Job, row.job_id)) if row.job_id else None,
             "kind": row.kind,
             "download_url": f"/api/v1/searches/{search_id}/downloads/{row.id}/file"
             if row.status == "ready" and not expired
@@ -592,7 +607,7 @@ def create_product_app():
     def export_file(
         search_id: uuid.UUID, export_id: uuid.UUID, request: Request, visitor: Visitor, db: Db
     ):
-        owned_search(search_id, db, visitor.id)
+        search = owned_search(search_id, db, visitor.id)
         row = db.scalar(
             select(DownloadJob).where(
                 DownloadJob.id == export_id, DownloadJob.search_id == search_id
@@ -602,6 +617,9 @@ def create_product_app():
             raise HTTPException(404, "Export is not ready.")
         if row.expires_at.replace(tzinfo=now().tzinfo) <= now():
             raise HTTPException(410, "The export expired. Generate it again.")
+        allowed = set(db.scalars(available_media(db, search).with_only_columns(Media.id)))
+        if any(uuid.UUID(value) not in allowed for value in row.media_ids):
+            raise HTTPException(410, "Matches changed. Generate a new export.")
         return artifact_file(
             db.get(Artifact, row.artifact_id),
             request,

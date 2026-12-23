@@ -5,7 +5,7 @@ import time
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import and_, case, delete, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
@@ -92,23 +92,35 @@ def dispatch():
         for queue, kinds, budget in (
             ("interactive", ("search", "enroll"), 16),
             ("exports", ("zip", "clip"), 4),
-            ("media", ("sync", "index"), 3 * get_settings().media_worker_concurrency),
+            ("discovery", ("sync",), 1),
+            ("media", ("index",), 3 * get_settings().media_worker_concurrency),
         ):
+            # Interleave the oldest jobs of each media kind. Ordering all photos
+            # first starved thousands of videos during a large initial import.
+            ranked = (
+                select(
+                    Job.id,
+                    func.row_number()
+                    .over(
+                        partition_by=func.coalesce(Media.kind, "photo"),
+                        order_by=(Job.created_at, Job.id),
+                    )
+                    .label("position"),
+                )
+                .outerjoin(Media, Job.media_id == Media.id)
+                .where(
+                    Job.status == "pending",
+                    Job.kind.in_(kinds),
+                    Job.available_at <= now(),
+                    Job.attempts < get_settings().max_job_attempts,
+                )
+                .subquery()
+            )
             rows = list(
                 db.scalars(
                     select(Job)
-                    .outerjoin(Media, Job.media_id == Media.id)
-                    .where(
-                        Job.status == "pending",
-                        Job.kind.in_(kinds),
-                        Job.available_at <= now(),
-                        Job.attempts < get_settings().max_job_attempts,
-                    )
-                    .order_by(
-                        case((Job.kind == "sync", 0), (Media.kind == "photo", 1), else_=2),
-                        Job.created_at,
-                        Job.id,
-                    )
+                    .join(ranked, Job.id == ranked.c.id)
+                    .order_by(ranked.c.position, Job.created_at, Job.id)
                     .with_for_update(skip_locked=True, of=Job)
                     .limit(budget)
                 )
@@ -136,6 +148,42 @@ def claim(job_id: uuid.UUID):
     token = secrets.token_hex(24)
     with get_db() as db:
         candidate = db.get(Job, job_id)
+        if candidate and candidate.kind == "index" and settings.media_worker_concurrency > 1:
+            # Interleaving broker messages alone cannot reserve capacity: two
+            # long videos can still occupy every slot after short photos finish.
+            # Serialize admission with other claims and preserve photo capacity
+            # while runnable photo work remains. Once photos finish, videos can
+            # use the entire pool. Deferral does not consume a job attempt.
+            db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
+            media = db.get(Media, candidate.media_id) if candidate.media_id else None
+            if media and media.kind == "video":
+                photos_waiting = db.scalar(
+                    select(Job.id)
+                    .join(Media, Job.media_id == Media.id)
+                    .where(
+                        Job.kind == "index",
+                        Media.kind == "photo",
+                        Job.status == "pending",
+                        Job.available_at <= now(),
+                        Job.attempts < settings.max_job_attempts,
+                    )
+                    .limit(1)
+                )
+                running_videos = db.scalar(
+                    select(func.count())
+                    .select_from(Job)
+                    .join(Media, Job.media_id == Media.id)
+                    .where(
+                        Job.kind == "index",
+                        Media.kind == "video",
+                        Job.status == "running",
+                        Job.lease_until > now(),
+                    )
+                )
+                if photos_waiting and running_videos >= max(
+                    1, settings.media_worker_concurrency // 2
+                ):
+                    return None
         if candidate and candidate.kind == "sync":
             db.scalar(select(Trip).where(Trip.id.is_(True)).with_for_update())
             # Complete/retry an earlier checkpoint before another scan can overwrite its marks.

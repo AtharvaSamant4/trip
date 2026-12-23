@@ -35,17 +35,17 @@ MODEL_LICENSE_ACCEPTED=true
 SIMILARITY_THRESHOLD=
 ```
 
-Recreate API/worker/reconciler after changing their environment. SFace uses the published OpenCV **0.363 cosine** operating point when the threshold is empty in direct mode. It is not a calibrated accuracy guarantee for your trip. ArcFace needs separately licensed compatible weights and an evaluated threshold. No restricted weights are silently fetched.
+Recreate API/worker/reconciler after changing their environment. SFace uses the application's **0.5 cosine cutoff** when the threshold is empty in direct mode. This stricter default replaces the 0.363 pair-verification baseline after a reported false match at 0.4293. It is not trip-calibrated, and stricter matching can miss valid appearances. ArcFace needs separately licensed compatible weights and an evaluated threshold. No restricted weights are silently fetched.
 
 ## Preparation and results
 
-The source is indexed once using real YuNet/SFace or licensed ArcFace inference and FFmpeg. All clear detected faces are indexed without names, after group consent. One temporary selfie is compared directly with the prepared features using exact pgvector cosine queries. Whole group photographs are returned, never face crops. Video matches have sampled timestamps; browser-compatible playback copies and optional clips supplement unchanged original downloads.
+The source is indexed once using real YuNet/SFace or licensed ArcFace inference and FFmpeg. Qualifying detected faces are indexed without names, after group consent. Detection combines two bounded scales with duplicate suppression; face size/alignment use original pixels and blur is measured on a normalized face crop. Video sampling retains ordinary 4K detail (maximum edge 4096), with bounded detector input separately. One temporary selfie is compared directly with the prepared features using exact pgvector cosine queries. Whole group photographs are returned, never face crops. Video matches have sampled timestamps; browser-compatible playback copies and optional clips supplement unchanged original downloads.
 
 An unprocessed folder with thousands of files cannot produce all face matches in seconds. The page polls discovered/ready/failed counts. Once files are ready, visitors can search those files; the preparation banner explicitly says results are partial. Upload the selfie again after more files are ready to include new matches. Query vectors are not retained for ongoing automatic re-search. Initial album/video processing may take hours. Warm query latency depends on index size and server resources.
 
 The anonymous HttpOnly cookie is a temporary browser session, not a login. Search/media/export URLs remain session-owned. One visitor cannot read another's gallery by changing an ID. Open face search is not identity authentication: possession of a matching portrait is enough to query, and false matches/misses remain possible.
 
-Phone images up to 64 MB are resized in the browser to a bounded JPEG before upload. JPEG/PNG/WebP work broadly; HEIC uploads depend on browser decoding support. Source HEIC files are decoded on the backend and viewed through whole-image JPEG previews; original HEIC bytes remain downloadable. Native Safari/Android camera handling still needs physical-device checks.
+Phone images up to 64 MB are resized in the browser to a bounded JPEG before upload. JPEG/PNG/WebP work broadly; HEIC uploads depend on browser decoding support. Source HEIC and DNG RAW files are decoded on the backend and viewed through whole-image JPEG previews; original bytes remain downloadable. DNG decoding uses LibRaw with a 30 MP bound. Large-photo face quality/alignment now use original pixels after bounded detector resizing, improving eligibility of smaller faces in group shots. This changes pipeline identity and automatically queues reprocessing. Native Safari/Android camera handling still needs physical-device checks.
 
 ## Public or private Drive
 
@@ -64,13 +64,16 @@ docker compose ps
 docker compose logs --tail 100 api worker beat
 docker compose exec -T api python -m app.cli status
 docker compose exec -T api python -m app.cli sync
+docker compose exec -T api python -m app.cli audit-source
 docker compose exec -T api python -m app.cli retry JOB_UUID
 docker compose exec -T api python -m app.cli index --rebuild
 ```
 
 The PostgreSQL job ledger survives restarts. Leases, fencing tokens, epoch locks and source-version checks prevent stale workers from publishing after deletion/withdrawal/replacement. Redis/Celery has separate interactive, indexing and export pools; a reconciler dispatches/reclaims work. Missing index jobs are discovered every minute. Default rescanning is every 900 seconds; `DRIVE_SYNC_INTERVAL_SECONDS=0` disables periodic scans. Failed provider work uses bounded backoff; exhausted failures require a maintenance retry.
 
-Queue dispatch is bounded per pool so a large import cannot flood Redis or consume the search dispatch window. Photographs are prioritized before videos. `MEDIA_WORKER_CONCURRENCY` controls indexing independently of interactive/export concurrency; start at 1 and increase only within available CPU/memory/scratch capacity (this local 4-CPU Docker runtime uses 2). For explicit group withdrawal use `python -m app.cli withdraw-album`; legacy `revoke SLOT` also purges the whole index in direct mode.
+Queue dispatch is bounded per pool so a large import cannot consume the search dispatch window. The oldest photo and video jobs are interleaved; videos no longer wait for every photo. With multiple media slots, video admission is capped at half the pool (at least one) while runnable photos wait, so long videos cannot occupy every slot. Once photos finish, videos can use the full pool. Deferred claims do not consume retries. A dedicated discovery pool inside the same worker service prevents slow metadata scans from occupying an inference slot. `MEDIA_WORKER_CONCURRENCY` controls indexing independently of interactive/export/discovery concurrency; start at 1 and increase only within available CPU/memory/scratch capacity (this local 4-CPU/10-GB Docker runtime uses 3 for this network-bound album). The page reports prepared photos and videos separately, using the current pipeline. For explicit group withdrawal use `python -m app.cli withdraw-album`; legacy `revoke SLOT` also purges the whole index in direct mode.
+
+`audit-source` independently walks every accessible nested folder and every authenticated listing page, compares unique source media IDs with the database inventory and reports missing/stale inventory, nonmedia types and errors. It does not download originals or print portraits/credentials. Public-link audits list each complete embedded folder without thousands of metadata requests. A nonzero exit means coverage is incomplete or could not be verified; run `sync` to reconcile, then audit again. Inventory completeness is separate from face-processing readiness.
 
 ZIPs run asynchronously, contain original bytes, support ZIP64 and expire. Defaults: originals up to 2 GB, ZIP contents up to 4 GB, videos up to 2 hours; selections exceeding limits must be split or limits/storage increased deliberately. Video sampling is 2 fps and can miss brief/small/blurred/occluded faces. Face scores are not probabilities and no system can promise every appearance.
 

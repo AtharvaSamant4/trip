@@ -77,7 +77,10 @@ def frames(path: Path, info: dict, check=lambda: None):
         raise ProductError(
             "video_duration", "The video exceeds the configured duration limit or has no duration."
         )
-    scale = min(1, 1280 / max(info["width"], info["height"]))
+    # Preserve ordinary 4K source detail for original-pixel quality/alignment.
+    # FaceEngine bounds detector input separately. The former 1280px resize
+    # discarded small group faces before the recognizer ever saw them.
+    scale = min(1, 4096 / max(info["width"], info["height"]))
     width, height = max(2, int(info["width"] * scale)), max(2, int(info["height"] * scale))
     args = [
         "ffmpeg",

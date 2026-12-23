@@ -36,6 +36,22 @@ def padded(vector) -> list[float]:
     return np.pad(value, (0, 512 - value.size)).tolist()
 
 
+def sharpness(crop: np.ndarray) -> float:
+    if not crop.size:
+        return 0.0
+    # Laplacian variance is resolution-dependent. Normalize large face crops
+    # before measuring, otherwise a sharp high-resolution face can fail merely
+    # because its detail spans more pixels (including in 4K video frames).
+    height, width = crop.shape[:2]
+    scale = min(1.0, 256 / max(width, height))
+    sample = (
+        cv2.resize(crop, (max(1, round(width * scale)), max(1, round(height * scale))))
+        if scale < 1
+        else crop
+    )
+    return float(cv2.Laplacian(sample, cv2.CV_64F).var())
+
+
 def manifest(path: Path, verify: bool = False) -> tuple[dict, str]:
     try:
         content = path.read_bytes()
@@ -70,11 +86,12 @@ def search_threshold() -> float:
     settings = get_settings()
     if settings.similarity_threshold is not None:
         return settings.similarity_threshold
-    # OpenCV's published SFace cosine operating point (LFW example), not a
-    # guarantee of accuracy on this trip. Other models require their own value.
+    # Album retrieval compares thousands of faces, unlike one verification pair.
+    # Prefer precision over the OpenCV LFW example's permissive 0.363 cutoff.
+    # This is an application default, NOT a trip-calibrated accuracy guarantee.
     data, _ = manifest(settings.model_manifest)
     if settings.recognition_mode == "direct" and data["backend"] == "sface":
-        return 0.363
+        return 0.5
     raise ProductError("threshold_unset", CALIBRATION_REQUIRED)
 
 
@@ -91,7 +108,7 @@ def pipeline_version() -> str:
         settings.appearance_gap_seconds,
         settings.min_face_pixels,
         settings.min_blur_variance,
-        "trip-direct-1" if settings.recognition_mode == "direct" else "trip-pipeline-2",
+        "trip-direct-2" if settings.recognition_mode == "direct" else "trip-pipeline-3",
     )
     return hashlib.sha256(json.dumps(config).encode()).hexdigest()[:32]
 
@@ -137,28 +154,53 @@ class FaceEngine:
         height, width = image.shape[:2]
         if min(width, height) < 32:
             raise ProductError("poor_quality", "The photo is too small. Use a clearer reference.")
-        scale = min(1.0, 1600 / max(width, height))
-        sample = (
-            cv2.resize(image, (round(width * scale), round(height * scale))) if scale < 1 else image
-        )
         with self.lock:
-            self.detector.setInputSize((sample.shape[1], sample.shape[0]))
-            _, faces = self.detector.detect(sample)
-            rows = [] if faces is None else list(faces)
+            # YuNet can lose a genuine face at one resize (including after
+            # video compression). Union two bounded scales, then suppress
+            # duplicate boxes before the one-person reference check.
+            rows, scales = [], []
+            for edge in (1600, 1280):
+                scale = min(1.0, edge / max(width, height))
+                if scale in scales:
+                    continue
+                scales.append(scale)
+                sample = (
+                    cv2.resize(image, (round(width * scale), round(height * scale)))
+                    if scale < 1
+                    else image
+                )
+                self.detector.setInputSize((sample.shape[1], sample.shape[0]))
+                _, detected = self.detector.detect(sample)
+                if detected is not None:
+                    for row in detected:
+                        row = row.copy()
+                        row[:14] /= scale
+                        rows.append(row)
+            if rows:
+                keep = cv2.dnn.NMSBoxes(
+                    [row[:4].tolist() for row in rows],
+                    [float(row[-1]) for row in rows],
+                    0.0,
+                    0.4,
+                )
+                rows = [rows[int(index)] for index in np.asarray(keep).reshape(-1)]
             if reference and len(rows) != 1:
                 code = "no_face" if not rows else "multiple_faces"
                 raise ProductError(code, "Use a photo with exactly one clearly visible face.")
             output = []
             for row in rows:
+                # Detect on a bounded image, but assess and align the original.
+                # A 60-pixel face in a 4K group photo must not be rejected just
+                # because detector downscaling made its box smaller than 60px.
                 x, y, w, h = row[:4]
-                crop = sample[
-                    max(0, int(y)) : min(sample.shape[0], int(y + h)),
-                    max(0, int(x)) : min(sample.shape[1], int(x + w)),
+                crop = image[
+                    max(0, int(y)) : min(height, int(y + h)),
+                    max(0, int(x)) : min(width, int(x + w)),
                 ]
                 quality = (
                     min(w, h) >= settings.min_face_pixels
                     and crop.size > 0
-                    and cv2.Laplacian(crop, cv2.CV_64F).var() >= settings.min_blur_variance
+                    and sharpness(crop) >= settings.min_blur_variance
                 )
                 if not quality:
                     if reference:
@@ -167,7 +209,7 @@ class FaceEngine:
                         )
                     continue
                 if self.backend == "sface":
-                    aligned = self.recognizer.alignCrop(sample, row)
+                    aligned = self.recognizer.alignCrop(image, row)
                     vector = self.recognizer.feature(aligned)
                 else:
                     # Five landmarks in YuNet order: right eye, left eye, nose, mouth corners.
@@ -186,14 +228,14 @@ class FaceEngine:
                     matrix, _ = cv2.estimateAffinePartial2D(points, target, method=cv2.LMEDS)
                     if matrix is None:
                         continue
-                    aligned = cv2.warpAffine(sample, matrix, (112, 112))
+                    aligned = cv2.warpAffine(image, matrix, (112, 112))
                     tensor = (aligned[:, :, ::-1].astype(np.float32) - 127.5) / 127.5
                     tensor = np.transpose(tensor, (2, 0, 1))[None]
                     vector = self.onnx.run(None, {self.onnx.get_inputs()[0].name: tensor})[0]
                 output.append(
                     Face(
                         padded(vector),
-                        [round(float(v) / scale) for v in (x, y, w, h)],
+                        [round(float(v)) for v in (x, y, w, h)],
                         float(row[-1]),
                     )
                 )

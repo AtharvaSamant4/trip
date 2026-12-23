@@ -30,10 +30,12 @@ from app.db import (
     now,
 )
 from app.errors import ProductError
+from app.matches import media_for_search
 from app.privacy import invalidate_media, invalidate_sessions, schedule_indexes
 from app.services.drive import Drive
 from app.services.faces import engine, identify, pipeline_version, unit
 from app.services.images import decode_image, thumbnail
+from app.services.media_types import media_mime
 from app.services.storage import read_reference, store
 from app.services.video import frames, intervals, needs_playback, probe, transcode
 
@@ -244,7 +246,7 @@ def sync_drive(ctx, payload):
                     "source_changed", "The Drive source changed during synchronization."
                 )
             for data in page.get("files", []):
-                mime = data["mimeType"]
+                mime = media_mime(data["name"], data["mimeType"])
                 if mime == "application/vnd.google-apps.folder":
                     if data["id"] not in checkpoint["visited"]:
                         checkpoint["visited"].append(data["id"])
@@ -676,19 +678,7 @@ def export_media(ctx, payload):
         epoch, session_id, participant = search.epoch, search.session_id, search.participant_id
         ctx.expected_epoch, ctx.session_id = epoch, session_id
         ids = [uuid.UUID(value) for value in export.media_ids]
-        sources = list(
-            db.scalars(
-                select(Media)
-                .join(SearchResult)
-                .where(
-                    SearchResult.search_id == search.id,
-                    Media.id.in_(ids),
-                    Media.deleted_at.is_(None),
-                    Media.status == "ready",
-                    Media.indexed_epoch == epoch,
-                )
-            )
-        )
+        sources = list(db.scalars(media_for_search(search).where(Media.id.in_(ids))))
         if len(sources) != len(ids):
             raise ProductError(
                 "media_changed", "Some selected originals are no longer in this search."

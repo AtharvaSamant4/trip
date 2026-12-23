@@ -6,6 +6,8 @@ The default visitor is anonymous (`OPEN_ACCESS=true`, `RECOGNITION_MODE=direct`)
 
 Model/quality/sampling changes invalidate direct pipeline identity; threshold changes affect queries without requiring source reindexing. Direct query publication rechecks source versions under the trip lock. Durable job payloads record ready-file count/completeness at search time so a partial search stays labeled after indexing completes. Features are published in token-owned batches, stale batches are cleaned, and withdrawal purges the entire unnamed index with epoch/token fencing. Anonymous sessions retain the existing search/media/export authorization boundaries and origin/rate limits.
 
+Current preprocessing unions detector outputs at bounded 1600/1280 edges and suppresses duplicate boxes before validating single-person references. Original-pixel face size/alignment preserve large group-photo detail; blur variance uses a face crop normalized to at most 256px to avoid rejecting sharp high-resolution faces purely because of scale. Video frames retain detail up to edge 4096. The direct pipeline identity changed, so old source features are automatically reprocessed. Gallery preparation counts exclude stale pipelines. A shared match-selection policy applies current cutoff/source/epoch constraints to results, originals, new exports and already-generated archive authorization.
+
 `bootstrap.py` initializes one trip and eight empty legacy slots from server configuration, records explicit group permission once and schedules discovery. `scheduler.py` discovers missing index jobs every minute, alongside durable dispatch/lease recovery and cleanup. Revocation survives restarts. `public_drive.py` is an explicit optional anonymous adapter for already-public Google folders, with bounded parsing, recursive page checkpoints, fixed Google endpoints and source validators. It does not change sharing or use browser credentials. Authenticated read-only Drive remains available. Shared persistent local artifacts are supported; the optional distributed Render topology needs private shared storage.
 
 The following diagram/enrollment discussion describes the **legacy private-code/provider topology**. Default direct flow and current startup commands are in [direct-flow.md](direct-flow.md).
@@ -23,6 +25,7 @@ flowchart LR
     Scheduler --> Redis[Redis / Celery job IDs]
     Scheduler --> Store
     Redis --> Interactive[Interactive queue pool]
+    Redis --> Discovery[Discovery queue pool]
     Redis --> Media[Media queue pool]
     Redis --> Exports[Export queue pool]
     Interactive --> PG
@@ -32,7 +35,7 @@ flowchart LR
     Exports --> Drive
 ```
 
-The three queue pools are supervised within one background-worker deployment using the same application image, not separate application microservices. They keep long videos, exports and short selfie/enrollment jobs from blocking one another. A lightweight reconciler dispatches pending jobs, expires sessions and deletes artifacts independently of those CPU-heavy queues. `app.runtime beat` retains the service name for compatibility but starts this reconciler, not a second Celery Beat scheduler.
+Four queue pools are supervised within one background-worker deployment using the same application image, not separate application microservices. Discovery has its own pool so metadata scans cannot occupy inference slots. Media dispatch interleaves oldest photo/video jobs using per-kind row numbers within a bounded window; interactive and export windows remain independent. Under the trip lock, index admission additionally reserves photo capacity while photos wait, capping concurrent videos at half a multi-slot pool without consuming deferred jobs' retry budgets. When photos finish, videos may use all slots. A lightweight reconciler dispatches pending jobs, expires sessions and deletes artifacts independently of those CPU-heavy queues. `app.runtime beat` retains the service name for compatibility but starts this reconciler, not a second Celery Beat scheduler.
 
 ## Boundaries
 

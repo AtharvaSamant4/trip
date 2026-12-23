@@ -45,7 +45,7 @@ def main():
 
 
 def supervise_workers():
-    """Three queue pools in one Render worker service; long videos cannot starve selfies/ZIPs."""
+    """Isolated queue pools; discovery cannot occupy a face-processing slot."""
     stopped = False
 
     def stop(*_):
@@ -56,7 +56,7 @@ def supervise_workers():
         signal.signal(name, stop)
     processes = []
     try:
-        for queue in ("interactive,celery", "media", "exports"):
+        for queue in ("interactive,celery", "discovery", "media", "exports"):
             from app.config import get_settings
 
             concurrency = (

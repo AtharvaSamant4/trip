@@ -104,3 +104,42 @@ def test_actual_ffmpeg_sampling_timestamps_and_clip(model, tmp_path):
     transcode(video, clip, 0.25, 1.5)
     assert 1.0 <= probe(clip)["duration"] <= 1.6
     assert not needs_playback(probe(clip), "video/mp4")
+
+
+def test_large_video_keeps_source_detail_for_face_alignment(model, tmp_path):
+    video = tmp_path / "large.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-y",
+            "-v",
+            "error",
+            "-loop",
+            "1",
+            "-i",
+            str(FIXTURE),
+            "-vf",
+            "scale=3200:-2",
+            "-t",
+            "0.5",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        check=True,
+        timeout=90,
+    )
+    info = probe(video)
+    samples = frames(video, info)
+    try:
+        _, _, image = next(samples)
+        assert image.shape[:2] == (info["height"], info["width"])
+        assert image.shape[1] == 3200
+        assert len(model.detect(image)) == 2
+    finally:
+        samples.close()
